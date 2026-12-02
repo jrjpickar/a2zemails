@@ -1,3 +1,4 @@
+import {embeddedImageUrl,inlineImageReferences,normalizeContentId} from './inline-images.mjs';
 import DOMPurify from 'dompurify';
 import {useLayoutEffect,useMemo,useRef,useState} from 'react';
 
@@ -113,14 +114,11 @@ export function RichMail({html,images,dark}:{html:string;images?:Record<string,s
   for (const image of body.querySelectorAll('img')) {
    const original=image.getAttribute('src')||'';
    image.removeAttribute('src');
-   let cid='';
-   if (original.toLowerCase().startsWith('cid:')) {
-    try {cid=decodeURIComponent(original.slice(4)).replace(/^<|>$/g,'').toLowerCase();} catch {}
-   }
-   const embedded=cid&&images&&Object.hasOwn(images,cid)?images[cid]:'';
+   const cid=original.toLowerCase().startsWith('cid:')?normalizeContentId(original.slice(4)):'';
+   const embedded=embeddedImageUrl(images,cid);
    const external=safeUrl(original,['https:']);
    remote ||= Boolean(external);
-   if (/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/i.test(embedded) || (external&&showPictures)) {
+   if (embedded || (external&&showPictures)) {
     image.referrerPolicy='no-referrer';
     image.src=embedded||external;
    } else {
@@ -129,6 +127,33 @@ export function RichMail({html,images,dark}:{html:string;images?:Record<string,s
     placeholder.textContent=image.alt||(external?'External image':'Image unavailable');
     image.replaceWith(placeholder);
    }
+  }
+  const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
+  const textNodes:Text[]=[];
+  while (walker.nextNode()) textNodes.push(walker.currentNode as Text);
+  for (const node of textNodes) {
+   const references=inlineImageReferences(node.data);
+   if (!references.length) continue;
+   const fragment=document.createDocumentFragment();
+   let cursor=0;
+   for (const {start,end,cid} of references) {
+    fragment.append(node.data.slice(cursor,start));
+    const url=embeddedImageUrl(images,cid);
+    if (url) {
+     const image=document.createElement('img');
+     image.alt='Embedded image';
+     image.src=url;
+     fragment.append(image);
+    } else {
+     const placeholder=document.createElement('span');
+     placeholder.className='missing-image';
+     placeholder.textContent='[Image unavailable]';
+     fragment.append(placeholder);
+    }
+    cursor=end;
+   }
+   fragment.append(node.data.slice(cursor));
+   node.replaceWith(fragment);
   }
   for (const link of body.querySelectorAll('a')) {
    const url=safeUrl(link.getAttribute('href')||'',['https:','http:','mailto:']);

@@ -1,5 +1,6 @@
+import {inlineImageReferences} from './inline-images.mjs';
 /// <reference types="vite/client" />
-import {scopedMailMatches,searchTerms} from './mail-search-scope.mjs';
+import {scopedMailMatches} from './mail-search-scope.mjs';
 import {SearchFilters,defaultSearchFilters,type SearchFiltersValue} from './search-filters';
 import {downloadMailCsv,mailCsvHeader,mailCsvRows} from './mail-csv.mjs';
 import React,{useEffect,useMemo,useState} from 'react';
@@ -514,11 +515,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
    provider:'Sandbox' as const,excerptsOnly:true};
  }
  const localList=useMemo(()=>mail.filter(m=>{
-  if (activeSearch) return scopedMailMatches(m,scope)&&searchTerms(activeSearch).every((term:string)=>{
-   if (scope.field==='text'||/^(from|to|subject|project|date|attachment):/i.test(term)) return searchMail(m,term);
-   const value=scope.field==='from'?m.from+' '+m.name:scope.field==='subject'?m.subject:m.body;
-   return value.toLowerCase().includes(term.replaceAll('"','').toLowerCase());
-  });
+  if (activeSearch) return scopedMailMatches(m,scope)&&searchMail(m,activeSearch,scope.field);
   const inView=inFolder(m,nav);
   return inView&&(!projectFilter||m.project===projectFilter)&&(filter==='All mail'||(filter==='Unread'&&m.unread)||(filter==='Starred'&&m.star)||(filter==='Attachments'&&m.files.length>0)||(filter==='Incoming'&&m.folder==='Inbox'&&m.unread)||(filter==='Urgent'&&queues.urgent.some(item=>item.id===m.id)));
  }).sort((a,b)=>b.date.localeCompare(a.date)),[mail,nav,activeSearch,searchKey,projectFilter,filter]);
@@ -602,17 +599,17 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
      'mail-search',{query:term,scope,positions:cursor},controller.signal);
     if (revision!==searchRevision.current||controller.signal.aborted) return;
     setMailSearch(previous=>{
-     const rows=new Map((positions||page)&&previous.query===searchKey?previous.mail.map(item=>[item.id,item]):[]);
+     const rows=new Map(previous.query===searchKey?previous.mail.map(item=>[item.id,item]):[]);
      for (const item of data.mail) rows.set(item.id,item);
      return {query:searchKey,mail:[...rows.values()],next:data.next};
     });
     for (const path of data.failed||[]) failed.add(path);
     resultsSeen+=data.mail.length;
     cursor=data.next;
-    if (!cursor.length||positions||failed.size&&!data.deferred||(!data.deferred&&resultsSeen)) break;
+    if (!cursor.length||!data.deferred&&(resultsSeen>0||failed.size>0)) break;
    }
    if (positions) setLimit(value=>value+100);
-   if (failed.size) setSearchError('Some folders did not respond. Use Fetch more matching messages to keep searching.');
+   if (failed.size) setSearchError('Some folders did not respond. You can retry from where the search stopped.');
   } catch(error) {
    if (revision!==searchRevision.current||controller.signal.aborted) return;
    const status=(error as {status?:number}|null)?.status;
@@ -628,7 +625,8 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   setSearchBusy(false);
   setSearchError('');
   if (!liveToken||!activeSearch) return;
-  const timeout=window.setTimeout(()=>void searchOlder(activeSearch,revision),500);
+  setSearchBusy(true);
+  const timeout=window.setTimeout(()=>void searchOlder(activeSearch,revision),350);
   return ()=>{window.clearTimeout(timeout);searchAbort.current?.abort();};
  },[activeSearch,searchKey,liveToken]);
  async function exportSelection(dashboard=false) {
@@ -736,15 +734,19 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   return pending;
  }
  useEffect(()=>{
-  if (currentRow?.needsBody) void loadBody(currentRow).catch(()=>{});
- },[currentRow?.id,currentRow?.needsBody]);
+  if (currentRow&&needsReaderBody(currentRow)) void loadBody(currentRow).catch(()=>{});
+ },[currentRow?.id,currentRow?.needsBody,currentRow?.body,liveToken]);
+
+ function needsReaderBody(message:Message) {
+  return message.needsBody||Boolean(liveToken&&/:(?:\d+):(?:\d+)$/.test(message.id)&&inlineImageReferences(message.body).length);
+ }
 
  function renderBody(message:Message) {
   const result=bodies[message.id];
-  if (!message.needsBody) return <div className="body"><MessageText body={message.body}/>{message.sentSignatureImage&&<img className="signature-logo" src={message.sentSignatureImage} alt="Email signature"/>}</div>;
+  if (!needsReaderBody(message)) return <div className="body"><MessageText body={message.body}/>{message.sentSignatureImage&&<img className="signature-logo" src={message.sentSignatureImage} alt="Email signature"/>}</div>;
   if (result && 'error' in result) return <div className="body" role="status">{result.error} <button className="project-tag" onClick={()=>void loadBody(message).catch(()=>{})}>Retry</button></div>;
   if (!result) return <div className="body" role="status">Loading message from IONOS…</div>;
-  return <div className="body">{result.html?<RichMail key={message.id} html={result.html} images={result.images} dark={theme==='dark'}/>:<MessageText body={result.body}/>}{result.truncated&&<p className="message-note">The text body is too long to display in full. Open this message in IONOS Webmail to read the rest.</p>}</div>;
+  return <div className="body">{result.html?<RichMail key={message.id} html={result.html} images={result.images} dark={theme==='dark'}/>:<MessageText body={result.body} images={result.images}/>}{result.truncated&&<p className="message-note">The text body is too long to display in full. Open this message in IONOS Webmail to read the rest.</p>}</div>;
  }
 
  function go(next:string){if(next==='Drafts')void syncPreferences();setNav(next);setQuery('');setFilter('All mail');setProjectFilter('');setMarked([]);setMenu('');setMobileRead(false);setSide(false);setLimit(liveToken&&next==='Inbox'?200:60)}
@@ -805,7 +807,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  }
  function start(mode='new',m?:Message,prefill?:string){
   if(compose||(liveToken&&!account))return;
-  if (mode==='Forward' && m?.needsBody) {
+  if (mode==='Forward' && m && needsReaderBody(m)) {
    const result=bodies[m.id];
    if (!result || 'error' in result) {
     void loadBody(m).catch(()=>{});
@@ -1246,16 +1248,16 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
    <button type="button" className="icon" title="Move to Trash"
     aria-label={'Move to Trash: '+m.subject} onClick={()=>void move([m.id],'Trash')}><Trash2 size={16}/></button>}
  </div>}
- </div>):<div className="empty">No messages match this view.</div>}
+ </div>):<div className="empty">{activeSearch&&(searchBusy||mailSearch.query===searchKey&&mailSearch.next.length>0||searchError)?'No matches found so far.':'No messages match this view.'}</div>}
  {list.length>limit&&<button className="load" onClick={()=>setLimit(limit+60)}>Show more loaded messages</button>}
  {list.length<=limit&&olderFolder&&olderCursor&&<button className="load" disabled={olderBusy} onClick={()=>void loadOlder()}>
   {olderBusy?'Loading older mail…':currentSearchFolder?'Load older '+olderFolder+' mail from IONOS':'Load older Inbox mail from IONOS'}</button>}
  {activeSearch&&liveToken&&<>
-  {searchBusy&&<p role="status">Searching IONOS across all folders…</p>}
+  {searchBusy&&<p role="status">{scope.folder?'Searching '+scope.folder+' on IONOS…':'Searching IONOS across all folders…'}</p>}
   {searchError&&<p role="alert">{searchError} {!searchBusy&&<button className="project-tag" type="button"
    onClick={()=>void searchOlder(activeSearch,searchRevision.current,mailSearch.query===searchKey&&mailSearch.next.length?mailSearch.next:undefined)}>Retry search</button>}</p>}
   {!searchBusy&&mailSearch.query===searchKey&&mailSearch.next.length>0&&<button className="load"
-   onClick={()=>void searchOlder(activeSearch,searchRevision.current,mailSearch.next)}>Fetch more matching messages</button>}
+   onClick={()=>void searchOlder(activeSearch,searchRevision.current,mailSearch.next)}>Search older messages</button>}
  </>}</div>
  <footer className="list-footer">{nav==='Drafts'&&!query?draftList.length+' drafts':list.length+' messages'} <span>•</span> {liveToken?connection:'Local sandbox'}</footer>
  </section>
@@ -1270,7 +1272,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   {smartReplies?.id===currentRow.id?smartReplies.replies.map((text,index)=><button type="button" key={index} title={text} onClick={()=>start('Reply',currentRow,text)}>{text}</button>)
    :<button type="button" className="smart-replies-get" disabled={smartBusy} onClick={()=>void suggestReplies(currentRow)}><Sparkles size={13}/> {smartBusy?'Thinking…':'Suggest replies'}</button>}
  </div>}
- {newest.length>0&&<section className="thread"><h3>Conversation · {related.length} messages</h3>{newest.map(m=><details key={m.id} onToggle={e=>{if(e.currentTarget.open&&m.needsBody&&!bodies[m.id])void loadBody(m).catch(()=>{})}}><summary>{m.name} · <MessageTimestamp value={m.date}/></summary>{renderBody(m)}</details>)}</section>}
+ {newest.length>0&&<section className="thread"><h3>Conversation · {related.length} messages</h3>{newest.map(m=><details key={m.id} onToggle={e=>{if(e.currentTarget.open&&needsReaderBody(m)&&!bodies[m.id])void loadBody(m).catch(()=>{})}}><summary>{m.name} · <MessageTimestamp value={m.date}/></summary>{renderBody(m)}</details>)}</section>}
  <div className="metadata" hidden={!!liveToken}><label>Project<select value={currentRow.project} onChange={e=>{change([currentRow.id],{project:e.target.value});setToast('Project assignment saved')}}><option value="">Unassigned</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Category<select value={currentRow.category} onChange={e=>{change([currentRow.id],{category:e.target.value});setToast('Category corrected')}}>{categories.map(c=><option key={c}>{c}</option>)}</select></label><button onClick={()=>{const domain=currentRow.from.split('@')[1];setState(s=>({...s,rules:{...s.rules,[domain]:currentRow.category}}));setToast('Rule saved for future messages from '+domain)}}>Remember sender domain rule</button></div>
  </div></div><nav className="mobile-dock mobile-replies" aria-label="Message actions">{replyButtons(currentRow)}</nav></>:<div className="reader-empty"><Inbox size={29}/><h2>Select a message</h2><p>Open a conversation to read it here.</p></div>}</section>
  </div>}

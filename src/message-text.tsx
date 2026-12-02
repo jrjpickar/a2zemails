@@ -1,4 +1,5 @@
 import {Fragment} from 'react';
+import {embeddedImageUrl,inlineImageReferences} from './inline-images.mjs';
 
 type TextBlock = {quoted:boolean;lines:string[]};
 const quotePrefix = /^\s*(?:> ?)+/;
@@ -57,13 +58,26 @@ function renderLine(line:string) {
  return <>{nodes}{line.slice(cursor)}</>;
 }
 
-export function MessageText({body}:{body:string}) {
+function renderInlineImages(line:string,images?:Record<string,string>) {
+ const nodes=[];
+ let cursor=0;
+ for (const {start,end,cid} of inlineImageReferences(line)) {
+  const url=embeddedImageUrl(images,cid);
+  nodes.push(<Fragment key={start}>{renderLine(line.slice(cursor,start))}
+   {url?<img className="mail-inline-image" src={url} alt="Embedded image"/>:<span>[Image unavailable]</span>}
+  </Fragment>);
+  cursor=end;
+ }
+ return <>{nodes}{renderLine(line.slice(cursor))}</>;
+}
+
+export function MessageText({body,images}:{body:string;images?:Record<string,string>}) {
  const blocks=splitMessage(body);
  const hasUnquoted=blocks.some(block=>!block.quoted);
  if (!blocks.length) return <>This email has no text body.</>;
  return <div className="mail-text">{blocks.map((block,index)=>{
   const content=<div className="mail-text-lines">{block.lines.map((line,lineIndex)=>
-   <Fragment key={lineIndex}>{lineIndex>0?'\n':null}{renderLine(line)}</Fragment>
+   <Fragment key={lineIndex}>{lineIndex>0?'\n':null}{renderInlineImages(line,images)}</Fragment>
   )}</div>;
   if (!block.quoted) return <Fragment key={index}>{content}</Fragment>;
   if (!hasUnquoted) return <blockquote className="mail-quote" key={index}>{content}</blockquote>;

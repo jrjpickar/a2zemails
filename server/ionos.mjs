@@ -1,3 +1,4 @@
+import {inlineImageReferences,normalizeContentId} from '../src/inline-images.mjs';
 import {dateOnly,searchTerms} from '../src/mail-search-scope.mjs';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
@@ -96,13 +97,13 @@ function searchScope(input) {
 }
 
 function searchCriteria(query,scope={}) {
- const terms=searchTerms(query).slice(0,16);
+ const terms=searchTerms(query);
  const criteria=[];
  const attachments=[];
  for (const term of terms) {
   const match=term.match(/^(from|to|subject|project|date|attachment|is):(.*)$/i);
   const field=match?.[1].toLowerCase();
-  const value=(match?.[2]??term).replaceAll('"','');
+  const value=(match?.[2]??term).replaceAll('"','').trim();
   if (!value) continue;
   if (field==='is') {
    const flag={starred:{flagged:true},unread:{seen:false},read:{seen:true}}[value.toLowerCase()];
@@ -223,7 +224,7 @@ function relatedImages(node) {
  if (!node) return [];
  if (node.type?.startsWith('multipart/')) return (node.childNodes||[]).flatMap(relatedImages);
  if (!node.part || !node.id || !inlineImageTypes.has(node.type)) return [];
- return [{...node,cid:node.id.replace(/^<|>$/g,'').toLowerCase()}];
+ return [{...node,cid:normalizeContentId(node.id)}];
 }
 
 function attachedFiles(node) {
@@ -343,7 +344,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
       const references = mimeReferences(parsed,envelope);
       const subject = envelope?.subject || '(No subject)';
       const body = (parsed?.text || previews.get(item.uid) || '').slice(0,90000);
-      const needsBody = !parsed || (parsed.text?.length || 0)>90000 || Boolean(parsed.html) || textParts(item.bodyStructure).some(part=>part.type==='text/html');
+      const needsBody = !parsed || (parsed.text?.length || 0)>90000 || Boolean(parsed.html) || inlineImageReferences(body).length>0 || textParts(item.bodyStructure).some(part=>part.type==='text/html');
       const category = classify(subject,body,from);
       const attachments = attachedFiles(item.bodyStructure);
       mail.push({
@@ -926,10 +927,11 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
       }
       if (!result.truncated && text.trim()) html=text;
      }
-     if (html&&includeHtml&&includeImages) {
-      const requested = new Set([...html.matchAll(/\bcid:([^"'<>\s]+)/gi)].map(match=>{
-       try {return decodeURIComponent(match[1]).replace(/^<|>$/g,'').toLowerCase();} catch {return match[1].toLowerCase();}
-      }));
+     if (includeHtml&&includeImages) {
+      const requested=new Set([
+       ...inlineImageReferences(body+'\n'+html).map(reference=>reference.cid),
+       ...[...html.matchAll(/\bcid:([^"'<>\s]+)/gi)].map(match=>normalizeContentId(match[1])),
+      ]);
       let remaining=imageBudget;
       const candidates=relatedImages(message.bodyStructure).filter(image=>requested.has(image.cid)).slice(0,12);
       for (const image of candidates) {
@@ -943,7 +945,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
        } catch { /* A missing inline image should not hide the message. */ }
       }
      }
-     return {body,truncated,...(includeAttachments?{attachments:attachedFiles(message.bodyStructure)}:{}),...(includeSubject?{subject:message.envelope?.subject||''}:{}),...(html&&includeHtml?{html,...(includeImages?{images}:{})}:{})};
+     return {body,truncated,...(includeAttachments?{attachments:attachedFiles(message.bodyStructure)}:{}),...(includeSubject?{subject:message.envelope?.subject||''}:{}),...(html&&includeHtml?{html}:{}),...(includeHtml&&includeImages&&(html||Object.keys(images).length)?{images}:{})};
     } finally {lock.release();}
    } finally {imap.close();}
   },

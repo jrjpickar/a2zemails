@@ -135,3 +135,13 @@ test('Folder, inclusive dates and selected field are applied by IONOS search and
  await assert.rejects(mailbox.searchMailboxPage({query:'fixture',scope:{fromDate:'2026-02-31'}}),/valid date range/);
  assert.equal((await mailbox.searchMailboxPage({query:'fixture',scope:{...scope,folder:'Unknown'}})).mail.length,0);
 });
+
+test('cached search applies the selected field alongside quoted filters and read status', async ()=>{
+ const {searchMail}=await import('../src/model.mjs');
+ const row={from:'plans@example.com',name:'Plan Room',to:'estimators@example.com',subject:'Bid dates updated',
+  body:'Westfield Medical Plaza addendum',files:['Revised Plans.pdf','Scope Sheet.pdf'],unread:false};
+ assert.equal(searchMail(row,'"Medical Plaza" from:"plan room" is:read attachment:"Scope Sheet"','body'),true);
+ assert.equal(searchMail(row,'"Medical Plaza" is:unread','body'),false);
+ assert.equal(searchMail(row,'"Medical Plaza"','subject'),false);
+ assert.equal(searchMail(row,'attachment:"pdf Scope"'),false);
+});

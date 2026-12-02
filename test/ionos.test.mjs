@@ -819,3 +819,38 @@ test('HighLevel lookup sends only the configured location and returns deduplicat
  });
  assert.deepEqual(matches,[{name:'Pat Lee',address:'pat@example.com',source:'HighLevel'}]);
 });
+
+test('plain-text CID references load their matching MIME images without downloading unrelated parts', async () => {
+ const {Readable}=await import('node:stream');
+ const calls=[];
+ const body='See [cid:%3CLogo@Sample%3E] and [cid:missing@sample].';
+ const png=Buffer.from('iVBORw0KGgo=','base64');
+ class FakeImap {
+  async connect() {}
+  async getMailboxLock() {
+   this.mailbox={uidValidity:22n};
+   return {release() {}};
+  }
+  async fetchOne() {
+   return {bodyStructure:{type:'multipart/related',childNodes:[
+    {type:'text/plain',part:'1'},
+    {type:'image/png',part:'2',id:'<Logo@Sample>'},
+    {type:'image/png',part:'3',id:'<Unused@Sample>'},
+   ]}};
+  }
+  async download(uid,part) {
+   calls.push(part);
+   return {content:Readable.from([part==='1'?Buffer.from(body):png])};
+  }
+  close() {}
+ }
+ const mailbox=createIonosMailbox(ionosConfig(env),{Imap:FakeImap});
+ const detail=await mailbox.body('INBOX:22:4');
+ assert.equal(detail.body,body);
+ assert.equal(detail.html,undefined);
+ assert.deepEqual(Object.entries(detail.images),[['logo@sample','data:image/png;base64,'+png.toString('base64')]]);
+ assert.deepEqual(calls,['1','2']);
+ calls.length=0;
+ assert.deepEqual(await mailbox.body('INBOX:22:4',{includeImages:false}),{body,truncated:false});
+ assert.deepEqual(calls,['1']);
+});

@@ -1,6 +1,6 @@
 export type SearchField='text'|'subject'|'from'|'body';
 export type SearchFiltersValue={folder:string;period:'30'|'7'|'90'|'any'|'custom';field:SearchField;start:string;end:string};
-export const defaultSearchFilters:SearchFiltersValue={folder:'current',period:'30',field:'text',start:'',end:''};
+export const defaultSearchFilters:SearchFiltersValue={folder:'all',period:'any',field:'text',start:'',end:''};
 
 export function SearchFilters({value,onChange,folders,current,onClose}:{
  value:SearchFiltersValue;onChange:(value:SearchFiltersValue)=>void;folders:string[];current?:string;onClose:()=>void;
@@ -25,7 +25,7 @@ export function SearchFilters({value,onChange,folders,current,onClose}:{
    <label>Through<input type="date" value={value.end} min={value.start||undefined} onChange={event=>set('end',event.target.value)}/></label>
   </div>}
   <footer>
-   <button type="button" className="project-tag" onClick={()=>onChange({...defaultSearchFilters,folder:'all',period:'any'})}>All folders · Any time</button>
+   <button type="button" className="project-tag" onClick={()=>onChange(defaultSearchFilters)}>Reset filters</button>
    <button type="button" className="send" onClick={onClose}>Done</button>
   </footer>
  </section>;

@@ -1,3 +1,4 @@
+import {searchTerms} from './mail-search-scope.mjs';
 export const projects = [
  {id:'P-241', name:'Harbor Point Redevelopment', gc:'Summit Builders', aliases:['Harbor Point','1400 Harbor Blvd','EST-241']},
  {id:'P-252', name:'Westfield Medical Plaza', gc:'Pacific Coast GC', aliases:['Westfield','875 Westfield Ave','EST-252']},
@@ -66,14 +67,20 @@ const rows=[
  ['Caleb Reed','Summit Builders','Purchase Order PO-479 — Harbor Point','2026-11-13T12:45:00','Attached is the purchase order for the preliminary site work.',['PO 479.pdf']]
 ];
 export const seed=rows.map(([name,company,subject,date,body,files,due],i)=>({id:'mail-'+i,thread:'thread-'+i,name,company,subject,date,body,files,due,from:name.toLowerCase().replaceAll(' ','.')+'@'+company.toLowerCase().replace(/[^a-z]/g,'')+'.example',to:'operations@a2z.example',cc:'',category:classify(subject,body),project:matchProject(subject+' '+body),folder:'Inbox',unread:i<5 || i===6,star:i===0 || i===4,headers:{messageId:'<demo-'+i+'@a2z.example>',references:[]}}));
-export function searchMail(row, q) {
- const values={from:row.from+' '+row.name,to:row.to+' '+(row.cc||''),subject:row.subject,project:projects.find(p=>p.id===row.project)?.name||'',date:row.date,attachment:row.files.join(' ')};
- const all=[...Object.values(values),row.body,row.company,row.category,row.project].join(' ').toLowerCase();
- return (q.match(/(?:[^\s"]+|"[^"]*")+/g)||[]).every(term=>{
-  if (/^is:starred$/i.test(term)) return Boolean(row.star);
-  if (/^is:unread$/i.test(term)) return Boolean(row.unread);
-  const m=term.match(/^(from|to|subject|project|date|attachment):(.*)$/i);
-  return (m?values[m[1].toLowerCase()].toLowerCase():all).includes((m?m[2]:term).replaceAll('"','').toLowerCase());
+export function searchMail(row, q, field='text') {
+ const values={
+  from:row.from+' '+row.name,to:row.to+' '+(row.cc||''),subject:row.subject,
+  project:projects.find(p=>p.id===row.project)?.name||'',date:row.date,body:row.body,
+ };
+ const all=[...Object.values(values),...row.files,row.company,row.category,row.project].join(' ').toLowerCase();
+ return searchTerms(q).every(term=>{
+  const match=term.match(/^(from|to|subject|project|date|attachment|is):(.*)$/i);
+  const key=match?.[1].toLowerCase()||field;
+  const value=(match?.[2]??term).replaceAll('"','').trim().toLowerCase();
+  if (!value) return true;
+  if (key==='is') return value==='starred'?Boolean(row.star):value==='unread'?Boolean(row.unread):value==='read'?!row.unread:true;
+  if (key==='attachment') return row.files.some(file=>file.toLowerCase().includes(value));
+  return (values[key]?.toLowerCase()??all).includes(value);
  });
 }
 export function initialState(){return {mail:seed,rules:{},drafts:[]}}

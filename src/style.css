@@ -164,3 +164,5 @@
 .ask-evidence small{color:var(--muted)}
 .ask-evidence em{color:var(--muted);font-style:normal;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .ask-ai-send.stop{background:#b42318;color:#fff}
+
+.mail-inline-image {max-width:100%;height:auto;vertical-align:middle;}
