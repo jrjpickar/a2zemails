@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {bidLeadConfig,bidReportStore,readDesk,dayInCalifornia,qualify,dryRunBidLeads} from './bid-leads.mjs';
+import {writeBookedBid} from './core-store.mjs';
 
 export const bidHeaders=[
  'Project Name','Job Address','PlanHub Link','Photos Link','Due Date','Company Name','First Name','Last Name','Email',
@@ -140,6 +141,8 @@ export async function bookQualifiedBid({email,id,message,env,store=bidReportStor
   }
   if (!result.ok||(await result.json()).ok!==true) throw new Error('Booking not confirmed');
   await store.setJSON(key,{status:'accepted',at:new Date().toISOString()},{onlyIfMatch:reserved.etag});
+  // USE_CORE_STORAGE=true: mark the bid booked in core.bids. writeBookedBid logs and dead-letters; it never throws.
+  if (desk.sql) await writeBookedBid(desk.sql,entry,{mailbox:email});
   return {status:202,accepted:true};
  } catch {
   // Keep the reservation if the remote side might already have acted.
