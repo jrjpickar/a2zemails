@@ -1,3 +1,5 @@
+import {coreContactsByEmail,coreContactsByName,coreSql,searchCoreContacts} from './core-store.mjs';
+
 const contactAddress=/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/u;
 const emailKey=value=>typeof value==='string'?value.trim().toLowerCase():'';
 const nameKey=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
@@ -8,7 +10,10 @@ export function contactsConfig(env) {
  const token=env.GHL_CONTACTS_PIT_TOKEN?.trim();
  const locations=(env.GHL_LOCATION_IDS||'').split(',').map(value=>value.trim()).filter(Boolean);
  const locationId=env.GHL_CONTACTS_LOCATION_ID?.trim()||(locations.length===1?locations[0]:'');
- return token&&locationPattern.test(locationId)?{token,locationId}:null;
+ if (!token||!locationPattern.test(locationId)) return null;
+ // USE_CORE_STORAGE=true: contact reads go to core.contacts (synced from this GHL location) instead of HighLevel.
+ const sql=coreSql(env);
+ return sql?{token,locationId,sql}:{token,locationId};
 }
 
 async function contactSearch(config,criteria,fetchImpl,signal=AbortSignal.timeout(4000)) {
@@ -26,7 +31,7 @@ export async function searchContacts(config,query,fetchImpl=fetch) {
  if (typeof query!=='string'||query.length>100||/[\x00-\x1f\x7f]/.test(query)) throw new TypeError('Invalid contact search.');
  const trimmed=query.trim();
  if (trimmed.length<2) return [];
- const data=await contactSearch(config,{query:trimmed,pageLimit:12},fetchImpl);
+ const data=config.sql?{contacts:await searchCoreContacts(config.sql,trimmed,12)}:await contactSearch(config,{query:trimmed,pageLimit:12},fetchImpl);
  const contacts=[];
  const seen=new Set();
  for (const person of Array.isArray(data.contacts)?data.contacts:[]) {
@@ -54,7 +59,7 @@ export async function mailboxTemperatures(mail,config,fetchImpl=fetch) {
  try {
   const batches=[];
   for (let start=0;start<addresses.length;start+=20) batches.push(addresses.slice(start,start+20));
-  const results=await Promise.all(batches.map(async batch=>{
+  const results=config.sql?[await coreContactsByEmail(config.sql,addresses,config.fieldId)]:await Promise.all(batches.map(async batch=>{
    const data=await contactSearch(config,{
     pageLimit:500,
     filters:[{group:'OR',filters:batch.map(value=>({field:'email',operator:'eq',value}))}],
@@ -83,20 +88,34 @@ export async function mailboxTemperatures(mail,config,fetchImpl=fetch) {
   // Bound concurrent fallback calls and look up each unresolved name once.
   const names=[...peopleByName];
   const nameMatches=new Map();
+  function matchName(name,senders,data) {
+   if (!Array.isArray(data.contacts)||data.contacts.length>=25) return;
+   const exact=data.contacts.filter(person=>(!person.locationId||person.locationId===config.locationId)&&contactName(person)===name);
+   for (const address of senders) {
+    const aliases=exact.filter(person=>Array.isArray(person.additionalEmails)&&person.additionalEmails.some(alias=>emailKey(alias?.email)===address));
+    const person=aliases.length===1?aliases[0]:senders.size===1&&exact.length===1?exact[0]:null;
+    if (!person?.id) continue;
+    if (!nameMatches.has(address)) nameMatches.set(address,new Map());
+    nameMatches.get(address).set(person.id,person);
+   }
+  }
+  if (config.sql&&names.length) {
+   // One core query for every unresolved name. core.contacts has no additional emails, so only single exact matches apply.
+   try {
+    const byName=new Map();
+    for (const person of await coreContactsByName(config.sql,names.map(([name])=>name),config.fieldId)) {
+     const key=contactName(person);
+     if (!byName.has(key)) byName.set(key,[]);
+     byName.get(key).push(person);
+    }
+    for (const [name,senders] of names) matchName(name,senders,{contacts:byName.get(name)||[]});
+   } catch { /* Preserve verified email matches when a fallback lookup fails. */ }
+  }
   const nameBudget=AbortSignal.timeout(3500);
-  for (let offset=0;offset<names.length&&!nameBudget.aborted;offset+=8) {
+  for (let offset=0;!config.sql&&offset<names.length&&!nameBudget.aborted;offset+=8) {
    await Promise.all(names.slice(offset,offset+8).map(async ([name,senders])=>{
     try {
-     const data=await contactSearch(config,{query:name,pageLimit:25},fetchImpl,nameBudget);
-     if (!Array.isArray(data.contacts)||data.contacts.length>=25) return;
-     const exact=data.contacts.filter(person=>(!person.locationId||person.locationId===config.locationId)&&contactName(person)===name);
-     for (const address of senders) {
-      const aliases=exact.filter(person=>Array.isArray(person.additionalEmails)&&person.additionalEmails.some(alias=>emailKey(alias?.email)===address));
-      const person=aliases.length===1?aliases[0]:senders.size===1&&exact.length===1?exact[0]:null;
-      if (!person?.id) continue;
-      if (!nameMatches.has(address)) nameMatches.set(address,new Map());
-      nameMatches.get(address).set(person.id,person);
-     }
+     matchName(name,senders,await contactSearch(config,{query:name,pageLimit:25},fetchImpl,nameBudget));
     } catch { /* Preserve verified email matches when a fallback lookup fails. */ }
    }));
   }
