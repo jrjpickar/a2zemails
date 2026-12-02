@@ -4,6 +4,7 @@ import {aiConfig,aiEnabled,runAiChain} from './ask-ai.mjs';
 import {bidLeadPrompt} from './bid-lead-prompt.mjs';
 import {contactsConfig} from './ghl-contacts.mjs';
 import {currentMessageText} from '../src/model.mjs';
+import {coreDeskJobs,corePipelineIds,writeQualifiedBids} from './core-store.mjs';
 
 const fields='project_name street city state zip due_date gc_company first_name last_name email phone scope_text demo_scope_evidence owner_name planhub_link photos_link'.split(' ');
 const enums={
@@ -143,16 +144,42 @@ async function ghlGet(config,path,params,fetcher) {
  return response.json();
 }
 
+async function projectNameField(config,fetcher) {
+ if (config.projectNameId) return config.projectNameId;
+ // Custom-field definitions are not in core, so this one GHL read stays when GHL_PROJECT_NAME_FIELD_ID is unset.
+ const fields=await ghlGet(config,'/locations/'+encodeURIComponent(config.locationId)+'/customFields',{model:'opportunity'},fetcher);
+ if (!Array.isArray(fields.customFields)) throw new Error('highlevel_invalid_custom_fields');
+ return fields.customFields.find(field=>field.fieldKey==='opportunity.project_name')?.id;
+}
+
+// USE_CORE_STORAGE=true: the same records from core.pipelines, core.jobs and core.contacts (synced from GHL).
+async function readCoreDesk(config,fetcher) {
+ let pipelineIds,rows;
+ try { pipelineIds=await corePipelineIds(config.sql); }
+ catch (error) { console.warn('[core] pipelines read failed',String(error?.message||error).slice(0,200)); throw new Error('bid_lead_core_unavailable'); }
+ if (!pipelineIds.length) throw new Error('highlevel_invalid_pipelines');
+ const projectNameId=await projectNameField(config,fetcher);
+ try { rows=await coreDeskJobs(config.sql,pipelineIds,projectNameId); }
+ catch (error) {
+  if (error?.message==='bid_lead_core_incomplete') throw error;
+  console.warn('[core] jobs read failed',String(error?.message||error).slice(0,200));
+  throw new Error('bid_lead_core_unavailable');
+ }
+ const records=[];
+ for (const row of rows) {
+  const address=/^\s*\d+\s/.test(row.name||'')?row.name:row.address;
+  const project=projectKey(address,row.project_name||row.name,null);
+  if (project) records.push({project,gc:gcKey(row.company),owner:row.assigned_to_source_id||null});
+ }
+ return {records,pipelineCount:pipelineIds.length};
+}
+
 export async function readDesk(config,fetcher=fetch) {
+ if (config.sql) return readCoreDesk(config,fetcher);
  const {locationId}=config;
  const {pipelines}=await ghlGet(config,'/opportunities/pipelines',{locationId},fetcher);
  if (!Array.isArray(pipelines)||!pipelines.length||pipelines.some(item=>!item?.id)) throw new Error('highlevel_invalid_pipelines');
- let projectNameId=config.projectNameId;
- if (!projectNameId) {
-  const fields=await ghlGet(config,'/locations/'+encodeURIComponent(locationId)+'/customFields',{model:'opportunity'},fetcher);
-  if (!Array.isArray(fields.customFields)) throw new Error('highlevel_invalid_custom_fields');
-  projectNameId=fields.customFields.find(field=>field.fieldKey==='opportunity.project_name')?.id;
- }
+ const projectNameId=await projectNameField(config,fetcher);
  const records=[];
  const companies=new Map();
  for (const {id} of pipelines) {
@@ -438,7 +465,10 @@ export async function dryRunBidLeads({email,mailbox,config,store=bidReportStore(
   emptyWaves=providerOutage?emptyWaves+1:0;
   if (emptyWaves>=2&&start+parallel<waiting.length) throw new Error('bid_lead_provider_outage');
  }
- return checkpoint(true);
+ const summary=await checkpoint(true);
+ // USE_CORE_STORAGE=true: record the qualified leads in core.bids. A core failure never changes the report.
+ if (config.desk.sql) await writeQualifiedBids(config.desk.sql,summary.leads,{mailbox:email});
+ return summary;
 }
 
 const activityKey=email=>keyFor(email)+'/activity';
