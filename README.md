@@ -288,3 +288,20 @@ Groq is removed. Ask AI, sorting, CRM summaries and writing help use Cloudflare 
 | `MCP_IONOS_EMAIL` | Mailbox the MCP server reads (password from `MCP_IONOS_PASSWORD`, `GHL_IONOS_MAILBOX_PASSWORDS` or Team access) |
 
 How it works: a mailbox index (Netlify Blobs, `mail-index`) is synced incrementally by IMAP UID and backfilled at the 9 AM and 3 PM runs. Searching, filtering, counting, dates and metrics run in code over that index. Ask AI routes common questions to tools in code, asks the model to plan only when needed, then streams an answer that cites emails as [1], [2]. Actions (drafts, mark read, star, archive, reminders) show a preview and run only after Confirm, once. MCP: `POST https://<site>/mcp` with `Authorization: Bearer <MCP_API_KEY>`. Metrics: `GET https://<site>/api/mcp/email-metrics?dateFrom=YYYY-MM-DD&dateTo=YYYY-MM-DD`.
+
+## Shared core storage (optional)
+
+The inbox can read and write the shared A2Z `core` Postgres database as the `app_inbox` role. It is off by default. Set these in Netlify Production → Functions (server-side only; never in Vite or the browser):
+
+| Key | Value |
+| --- | --- |
+| `USE_CORE_STORAGE` | `true` turns core on. Any other value, or unset, keeps the current behavior. |
+| `CORE_DB_URL` | Supabase transaction pooler URL (port 6543) for the `app_inbox` role, e.g. `postgresql://app_inbox.<project-ref>:<password>@<pooler-host>:6543/postgres`. |
+
+With `USE_CORE_STORAGE=true`:
+
+- **To** recipient suggestions and the Cold/Warm/Hot/VIP folders read `core.contacts` instead of HighLevel contact search. `GHL_CONTACTS_PIT_TOKEN` and the location settings are still required; they gate the feature and the embedded-location check. Temperature uses `custom_fields ->> GHL_TEMPERATURE_FIELD_ID`, else `core.contacts.temperature`. Matching by HighLevel additional emails is not available from core.
+- Bid-lead dedupe and booking checks read `core.pipelines`, `core.jobs` and `core.contacts` instead of HighLevel pipelines, opportunity search and contact reads. Custom-field definitions are not in core: set `GHL_PROJECT_NAME_FIELD_ID` to avoid the one remaining HighLevel `GET /locations/{id}/customFields` read.
+- The scheduled AI sort (9 AM / 3 PM Pacific) writes metadata of the mail it already fetched to `core.messages` (`source = 'ionos'`): sender, recipients (To and Cc), subject, a 500-character plain-text snippet, attachment flag, thread id and date. Bodies, HTML and attachments are never copied. Drafts and Spam are skipped. `source_id` is `<mailbox>:<folder path>:<UIDVALIDITY>:<UID>`.
+- Qualified leads from a completed bid scan are written to `core.bids` (`source = 'inbox'`, status `new`), and a confirmed Estimating Desk booking sets status `booked`. The id is the same lead id the booking uses.
+- If a core write fails, the sort, report or booking still succeeds; the error is logged and recorded with `core.dead_letter`. If a core read fails, the request reports the error and does not fall back to HighLevel.
