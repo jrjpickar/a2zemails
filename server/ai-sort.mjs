@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {createIonosMailbox,ionosConfig} from './ionos.mjs';
 import {noteStore,postEmailNotes} from './ghl-notes.mjs';
 import {mailIndex} from './intel/index.mjs';
+import {coreSql,writeMessageMetadata} from './core-store.mjs';
 
 // Scheduled AI sorting. Runs at 9 AM and 3 PM Pacific for every active mailbox with a saved password,
 // stores the AI's categories in Netlify Blobs, and the inbox applies them on load without asking the AI again.
@@ -54,7 +55,7 @@ function envPasswords(env) {
  } catch { return new Map(); }
 }
 
-export async function runScheduledSort(env,{directory,admin,labels=aiLabelStore(),notes=noteStore(),makeMailbox=createIonosMailbox,fetcher=fetch,trigger='schedule'}={}) {
+export async function runScheduledSort(env,{directory,admin,labels=aiLabelStore(),notes=noteStore(),makeMailbox=createIonosMailbox,fetcher=fetch,trigger='schedule',core=coreSql(env)}={}) {
  const started = new Date();
  const passwords = envPasswords(env);
  const mcp = env.MCP_IONOS_EMAIL?.trim().toLowerCase();
@@ -77,9 +78,14 @@ export async function runScheduledSort(env,{directory,admin,labels=aiLabelStore(
    const fresh = new Map(Object.entries(data.aiLabels||{}));
    const dates = new Map(data.mail.map(row=>[row.id,row.date]));
    const stored = await labels.save(user.email,fresh,dates);
+   // USE_CORE_STORAGE=true: copy metadata of the mail this run already fetched to core.messages (no extra IMAP reads).
+   // writeMessageMetadata logs and dead-letters failed batches; a core problem never fails the sort.
+   const coreCounts = core ? await writeMessageMetadata(core,user.email,data.mail).catch(error=>{
+    console.warn('[core] messages write failed',String(error?.message||error).slice(0,200));return {failed:data.mail.length};
+   }) : null;
    // Refresh the Ask AI / MCP index and backfill older mail while the background function has time.
    if (typeof mailbox.indexFolder==='function') await mailIndex({email:user.email,mailbox,force:true,timeBudget:90_000,backfillLimit:1500}).catch(()=>{});
-   results.push({email:user.email,status:'ok',sorted:fresh.size,stored,ms:Date.now()-began});
+   results.push({email:user.email,status:'ok',sorted:fresh.size,stored,ms:Date.now()-began,...(coreCounts?{core:coreCounts}:{})});
    if (noteSettings.enabled) {
     // data.mail already carries the final categories (keywords, rules and AI), so skipped categories are respected.
     try { noteResults.push({email:user.email,...await postEmailNotes({env,email:user.email,mail:data.mail,settings:noteSettings,store:notes,fetcher})}); }
