@@ -6,6 +6,8 @@ import {mailboxPreferences} from '../../server/mail-preferences.mjs';
 import {dashboardQueues,commandCenterStats} from '../../src/model.mjs';
 import {stagedAttachments} from '../../server/staged-attachments.mjs';
 
+import {mailAttachments, REQUEST_LIMIT} from '../../server/mail-attachments.mjs';
+
 const base='/api/mcp/mail';
 const rawLimit=96*1024*1024;
 const common={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
@@ -29,14 +31,16 @@ export function createMailFeedHandler(env,{
   if (!['GET','POST','DELETE'].includes(request.method)) return json({error:'Method not allowed.'},405);
   const url=new URL(request.url);
   const action=url.pathname.slice(base.length).replace(/^\//,'');
-  const login=mcpMailboxLogin(env,request,action==='draft'?'MCP_MAIL_DRAFT_TOKEN':'MCP_MAIL_TOKEN');
+  const proposalDraft=action==='proposal-draft';
+  const drafting=action==='draft'||proposalDraft;
+  const login=mcpMailboxLogin(env,request,drafting?'MCP_MAIL_DRAFT_TOKEN':'MCP_MAIL_TOKEN');
   if (login.status) return json({error:login.status===401?'Unauthorized':'Mailbox feed is unavailable.'},login.status);
   const {email,password}=login;
   const params=url.searchParams;
   try {
-   if (action==='draft' && request.method==='POST') {
+   if (drafting && request.method==='POST') {
     const raw=await request.text();
-    if (raw.length>16000) return json({error:'Draft request is too large.'},413);
+    if (raw.length>(proposalDraft?REQUEST_LIMIT:16000)) return json({error:'Draft request is too large.'},413);
     let input;
     try {input=JSON.parse(raw);} catch {return json({error:'Invalid draft JSON.'},400);}
     const {id,to='',cc='',bcc='',subject='',body}=input??{};
@@ -45,10 +49,15 @@ export function createMailFeedHandler(env,{
     for (const value of [to,cc,bcc,subject]) {
      if (typeof value!=='string'||/[\r\n\x00]/.test(value)) throw new TypeError('Invalid draft header.');
     }
-    const saved=await preferences(email).saveDraft({id,to,cc,bcc,subject,body},{createOnly:true});
-    return saved?json({id,status:'draft_saved'}):json({error:'A different draft already uses that ID.'},409);
+    const attachments=proposalDraft?mailAttachments(input?.attachments):[];
+    if (proposalDraft && (attachments.length!==1 || attachments.some(file=>{
+     const pdf=Buffer.from(file.data,'base64');
+     return !/\.pdf$/i.test(file.name)||pdf.subarray(0,5).toString('ascii')!=='%PDF-';
+    }))) throw new TypeError('Attach one proposal PDF of 3 MB or less.');
+    const saved=await preferences(email).saveDraft({id,to,cc,bcc,subject,body,attachments},{createOnly:true});
+    return saved?json({id,status:'draft_saved',...(proposalDraft?{attachmentCount:1}:{})}):json({error:'A different draft already uses that ID.'},409);
    }
-   if (action==='draft') return json({error:'Method not allowed.'},405);
+   if (drafting) return json({error:'Method not allowed.'},405);
    if (action==='export'&&request.method==='DELETE') {
     await downloads(email).clean(params.get('ticket'));
     return json({ok:true});

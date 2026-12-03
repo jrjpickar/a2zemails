@@ -63,7 +63,8 @@ export function mailboxPreferences(email, store=getStore({name:'mail-preferences
    });
    if (createOnly && !result?.modified) {
     const existing=await store.get(blobKey,{type:'json'});
-    return Boolean(existing && ['to','cc','bcc','subject','body'].every(field=>existing[field]===draft[field]));
+    return Boolean(existing && ['to','cc','bcc','subject','body'].every(field=>existing[field]===draft[field]) &&
+     JSON.stringify(existing.attachments??[])===JSON.stringify(draft.attachments));
    }
    return true;
   },
