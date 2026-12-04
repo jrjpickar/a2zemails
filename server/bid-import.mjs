@@ -146,3 +146,64 @@ export async function bookQualifiedBid({email,id,message,env,store=bidReportStor
   return {status:502,error:'Booking was not confirmed. Check the Estimating Desk before attempting another import.'};
  }
 }
+
+// ---- Create New Lead form (one email, edited by the user, submitted once) ----
+const clean=(value,max=2000)=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max):'';
+const httpsLink=value=>{
+ if (!value) return '';
+ try {const url=new URL(value);return url.protocol==='https:'&&!url.username&&!url.password?url.href:null;} catch {return null;}
+};
+const temperatures={cold:'Cold',warm:'Warm',hot:'Hot',vip:'VIP'};
+
+export function manualLeadFields(input) {
+ const lead={
+  firstName:clean(input?.firstName,100),lastName:clean(input?.lastName,100),email:clean(input?.email,254).toLowerCase(),
+  phone:clean(input?.phone,40),companyName:clean(input?.companyName,200),projectName:clean(input?.projectName,300),
+  address:clean(input?.address,300),dueDate:clean(input?.dueDate,10),
+  contactType:/^homeowner$/i.test(clean(input?.contactType,40))?'Homeowner':/^general contractor$/i.test(clean(input?.contactType,40))?'General Contractor':'',
+  temperature:temperatures[clean(input?.temperature,10).toLowerCase()]||'',
+  planhubLink:httpsLink(clean(input?.planhubLink,2000)),photosLink:httpsLink(clean(input?.photosLink,2000)),
+ };
+ const digits=lead.phone.replace(/\D/g,'');
+ if (lead.phone) {
+  if (!/^1?\d{10}$/.test(digits)) return {error:'Enter a 10-digit phone number.'};
+  lead.phone='+1'+digits.slice(-10);
+ }
+ if (!lead.address) return {error:'Job address is required.'};
+ if (!lead.companyName) return {error:'Company name is required.'};
+ if (!/^\d{4}-\d{2}-\d{2}$/.test(lead.dueDate)||Number.isNaN(Date.parse(lead.dueDate+'T00:00:00Z'))) return {error:'Enter a valid bid due date.'};
+ if (lead.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lead.email)) return {error:'Enter a valid email address.'};
+ if (lead.planhubLink===null||lead.photosLink===null) return {error:'Links must start with https://.'};
+ return {lead};
+}
+
+export async function bookManualLead({email,input,env,store=bidReportStore(),fetcher=fetch}) {
+ const settings=bidImportSettings(env);
+ const {desk}=bidLeadConfig(env);
+ if (!settings||!desk) return {status:503,error:'Estimating Desk booking is not configured.'};
+ const {lead,error}=manualLeadFields(input);
+ if (error) return {status:400,error};
+ // The same lead from the same user maps to one id, so a double click or a retry cannot book twice.
+ const id=hash(JSON.stringify(['manual',email.toLowerCase(),lead.address.toLowerCase(),lead.companyName.toLowerCase(),
+  lead.projectName.toLowerCase(),lead.dueDate]));
+ const key='booking/'+hash(desk.locationId+':'+id);
+ const reserved=await store.setJSON(key,{status:'pending',at:new Date().toISOString()},{onlyIfNew:true});
+ if (!reserved.modified) return {status:409,error:'This lead was already submitted. Check the Estimating Desk before trying again.'};
+ try {
+  const result=await fetcher(settings.url,{
+   method:'POST',headers:{Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'},
+   signal:AbortSignal.timeout(18000),
+   body:JSON.stringify({requestedBy:email,id,locationId:desk.locationId,multipleGcs:false,
+    ...lead,planhubLink:lead.planhubLink||'',photosLink:lead.photosLink||''}),
+  });
+  if ([400,401,403,404].includes(result.status)) {
+   await store.delete(key);
+   return {status:result.status===403?403:502,error:result.status===403?'This mailbox user has no Estimating Desk access.':'Estimating Desk booking could not be authorized. Check its configuration.'};
+  }
+  if (!result.ok||(await result.json()).ok!==true) throw new Error('Booking not confirmed');
+  await store.setJSON(key,{status:'accepted',at:new Date().toISOString()},{onlyIfMatch:reserved.etag});
+  return {status:202,accepted:true};
+ } catch {
+  return {status:502,error:'Booking was not confirmed. Check the Estimating Desk before submitting again.'};
+ }
+}

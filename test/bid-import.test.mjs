@@ -101,3 +101,39 @@ test('Ask AI includes old mailbox excerpts even with no selected message',async 
  });
  assert.equal(result.status,200);
 });
+
+test('Create New Lead validates the form and books through the Desk bridge once',async ()=>{
+ const {bookManualLead,manualLeadFields}=await import('../server/bid-import.mjs');
+ assert.match(manualLeadFields({companyName:'A',dueDate:'2026-12-20'}).error,/address/i);
+ assert.match(manualLeadFields({address:'1 A St',dueDate:'2026-12-20'}).error,/company/i);
+ assert.match(manualLeadFields({address:'1 A St',companyName:'A',dueDate:'12/20/2026'}).error,/due date/i);
+ assert.match(manualLeadFields({address:'1 A St',companyName:'A',dueDate:'2026-12-20',phone:'123'}).error,/phone/i);
+ assert.match(manualLeadFields({address:'1 A St',companyName:'A',dueDate:'2026-12-20',planhubLink:'javascript:alert(1)'}).error,/https/);
+ const parsed=manualLeadFields({address:'1 A St',companyName:'A',dueDate:'2026-12-20',phone:'(714) 555-0102',temperature:'hot',email:'P@X.com'}).lead;
+ assert.equal(parsed.phone,'+17145550102');assert.equal(parsed.temperature,'Hot');assert.equal(parsed.email,'p@x.com');
+
+ const keys=new Map();
+ const store={async setJSON(key,data,options){
+  if (options?.onlyIfNew&&keys.has(key)) return {modified:false};
+  keys.set(key,data);return {modified:true,etag:'e'};
+ },async delete(key){keys.delete(key);}};
+ const env={ESTIMATING_DESK_URL:'https://desk.example.test',ESTIMATING_DESK_IMPORT_SECRET:'x'.repeat(32),
+  GHL_CONTACTS_PIT_TOKEN:'fixture',GHL_CONTACTS_LOCATION_ID:'loc',GHL_PROJECT_NAME_FIELD_ID:'project'};
+ const posts=[];let status=200;
+ const fetcher=async (url,options)=>{posts.push({url,options});return new Response(JSON.stringify({ok:status===200}),{status});};
+ const input={address:'1 A St',companyName:'Alpha',dueDate:'2026-12-20',projectName:'Lib'};
+ const first=await bookManualLead({email:'est@a2z.test',input,env,store,fetcher});
+ assert.equal(first.status,202);
+ assert.equal(posts[0].url,'https://desk.example.test/.netlify/functions/inbox-lead-booking');
+ const sent=JSON.parse(posts[0].options.body);
+ assert.match(sent.id,/^[a-f0-9]{64}$/);assert.equal(sent.requestedBy,'est@a2z.test');assert.equal(sent.address,'1 A St');
+ assert.equal(posts[0].options.headers.Authorization,'Bearer '+'x'.repeat(32));
+ assert.equal((await bookManualLead({email:'est@a2z.test',input,env,store,fetcher})).status,409);
+ assert.equal(posts.length,1);
+ status=403;
+ const denied=await bookManualLead({email:'est@a2z.test',input:{...input,address:'2 B St'},env,store,fetcher});
+ assert.equal(denied.status,403);
+ status=200;
+ assert.equal((await bookManualLead({email:'est@a2z.test',input:{...input,address:'2 B St'},env,store,fetcher})).status,202,'a denied attempt can be retried');
+ assert.equal((await bookManualLead({email:'x@a2z.test',input,env:{},store,fetcher})).status,503);
+});

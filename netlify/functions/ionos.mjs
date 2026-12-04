@@ -1,6 +1,6 @@
 import {keywordCategory} from '../../src/model.mjs';
 import {sealBidScan} from '../../server/bid-scan-session.mjs';
-import {bidImportSettings,bidPreview,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
+import {bidImportSettings,bidPreview,bookManualLead,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
 import {dayInCalifornia,readBidReport,readBidScanActivity} from '../../server/bid-leads.mjs';
 import {contactsConfig,searchContacts,mailboxTemperatures,temperatureConfig} from '../../server/ghl-contacts.mjs';
 import {aiConfig,aiEnabled,aiModels,aiReplies,aiWrite} from '../../server/ask-ai.mjs';
@@ -411,6 +411,11 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     const {status,...result}=await bookQualifiedBid({email:login.email,id:input?.id,message:input?.message,env});
     return reply(result,status);
    }
+   if (action==='lead-create' && request.method==='POST') {
+    const input=await readInput(request,8000);
+    const {status,...result}=await bookManualLead({email:login.email,input,env});
+    return reply(result,status);
+   }
    if (action==='contacts' && request.method==='POST') {
     if (!contacts || (session?.highLevel && session.highLevel.activeLocation!==contacts.locationId)) return reply({contacts:[]});
     const input=await readInput(request,2048);
@@ -644,7 +649,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     await admin.record(session?.email||session?.highLevel?.email||'','error');
    }
    if (action?.startsWith('admin-')) return reply({error:error instanceof TypeError?error.message:'The admin console request failed. Try again.'},error instanceof TypeError?400:502);
-   if (['bid-qualified','bid-qualified-csv','bid-book','bid-scan','bid-inspect'].includes(action)) return reply({
+   if (['bid-qualified','bid-qualified-csv','bid-book','lead-create','bid-scan','bid-inspect'].includes(action)) return reply({
     error:'The Estimating Desk request could not complete. Check the server setup and try again.',
    },502);
    if (action==='bid-import-report') return reply({error:'Could not load the bid import report. Try again.'},502);

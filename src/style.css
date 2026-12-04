@@ -166,3 +166,7 @@
 .ask-ai-send.stop{background:#b42318;color:#fff}
 
 .mail-inline-image {max-width:100%;height:auto;vertical-align:middle;}
+.new-lead-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+.new-lead-grid label{display:grid;gap:4px;font-size:12px}
+.new-lead-grid input,.new-lead-grid select{box-sizing:border-box;width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface,#fff);color:inherit;font:inherit}
+@media (max-width:520px){.new-lead-grid{grid-template-columns:1fr}}

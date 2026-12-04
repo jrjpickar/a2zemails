@@ -7,7 +7,8 @@ import React,{useEffect,useMemo,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {LayoutDashboard,ClipboardList,FolderKanban,Calculator,FileQuestion,HardHat,Receipt,Inbox,Send,FileText,Archive,Trash2,ShieldAlert,Plus,Search,SlidersHorizontal,PanelLeft,ChevronDown,ChevronLeft,Star,Paperclip,Reply,ReplyAll,Forward,MoreHorizontal,ArrowUpRight,Mail,Clock3,X,Check,Download,RotateCcw,MailOpen,Menu,ArrowRight,Moon,Palette,Settings2,Users,Sparkles} from 'lucide-react';
 import {categories,projects,seed,classify,matchProject,searchMail,initialState,threadFor,rowActions,appendSignature,dashboardQueues} from './model.mjs';
-import {deskLeadUrl} from './desk-lead.mjs';
+import {deskLeadFields} from './desk-lead.mjs';
+import {NewLeadDialog,type LeadFields} from './new-lead-form';
 import {RichMail,type MailBody} from './rich-mail';
 import {uploadLargeFile,type LargeFile} from './large-upload';
 import {AttachmentPreview,type AttachmentSource,type MailAttachment,type ForwardedAttachment} from './attachment-preview';
@@ -135,6 +136,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  const [teamOpen,setTeamOpen]=useState(false);
  const [olderCursors,setOlderCursors]=useState<Record<string,OlderCursor|null>>({});
  const [olderBusy,setOlderBusy]=useState(false);
+ const [leadFor,setLeadFor]=useState<Message>();
  const lookupContacts=React.useCallback(async(query:string,signal:AbortSignal):Promise<Contact[]>=>{
   const result=await hostedRequest('contacts',{query},liveToken,signal);
   return result.contacts||[];
@@ -1143,11 +1145,17 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   } catch {setToast('Could not read the signature image.');}
  }
  function newLeadLink(message:Message) {
-  const content = bodies[message.id];
-  const body = content && 'body' in content ? content.body : message.body;
-  const project = projects.find(row => row.id === message.project)?.name;
-  return <a className="project-tag" href={deskLeadUrl(message, body, project)} target="_blank" rel="noopener noreferrer">
-   <Plus size={14}/>Create New Lead</a>;
+  return <button type="button" className="project-tag" onClick={()=>setLeadFor(message)}>
+   <Plus size={14}/>Create New Lead</button>;
+ }
+ function newLeadDialog() {
+  if (!leadFor) return null;
+  const content = bodies[leadFor.id];
+  const body = content && 'body' in content ? content.body : leadFor.body;
+  const project = projects.find(row => row.id === leadFor.project)?.name;
+  return <NewLeadDialog key={leadFor.id} initial={deskLeadFields(leadFor, body, project) as LeadFields}
+   onClose={()=>setLeadFor(undefined)}
+   onSubmit={async lead=>{await liveRequest('lead-create',lead);}}/>;
  }
  function replyButtons(message:Message) {
   return ([[Reply,'Reply'],[ReplyAll,'Reply all'],[Forward,'Forward']] as const).map(([Icon,label])=>
@@ -1171,6 +1179,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   };
  },[Boolean(draft)]);
  return <div className={'app '+(mobileRead?'reading ':'')+(side?'sidebar-open':'')}>
+  {newLeadDialog()}
  {side&&<button className="scrim" aria-label="Close navigation" onClick={()=>setSide(false)}/>}
  <aside className="sidebar">
  <div className="brand"><div className="mark">A<span>2</span>Z</div><div><strong>A2Z Construction</strong><small>OPERATIONS MAIL</small></div></div>

@@ -1,6 +1,7 @@
 // Send editable fields in the URL fragment. The browser does not send the
 // fragment to Netlify, and the Desk removes it when it opens the booking form.
-export function deskLeadUrl(message, body, project, deskUrl = 'https://a2zestimatingdesk.netlify.app/') {
+// Fields the email can pre-fill in the Create New Lead form.
+export function deskLeadFields(message, body, project) {
   const text = String(body || message.body || '').slice(0, 30000);
   const labeled = pattern => text.match(pattern)?.[1]?.trim() || '';
   const outgoing = message.folder === 'Sent' || message.previousFolder === 'Sent';
@@ -25,9 +26,14 @@ export function deskLeadUrl(message, body, project, deskUrl = 'https://a2zestima
     planhubLink: links.find(s => /^https?:\/\/(?:[\w-]+\.)*planhub\.com(?:\/|$)/i.test(s)),
     photosLink: links.find(s => /^https?:\/\/(?:drive\.google\.com|(?:[\w-]+\.)*(?:dropbox|companycam|box)\.com)\//i.test(s)),
   };
-  const url = new URL(deskUrl);
-  url.hash = new URLSearchParams({newLead:JSON.stringify(Object.fromEntries(Object.entries(fields)
+  return Object.fromEntries(Object.entries(fields)
     .filter(([,value]) => typeof value === 'string' && value.trim())
-    .map(([key,value]) => [key,value.slice(0,2048)])))}).toString();
+    .map(([key,value]) => [key,value.slice(0,2048)]));
+}
+
+// Kept for deep links; the Inbox now submits the form to its own server.
+export function deskLeadUrl(message, body, project, deskUrl = 'https://a2zestimatingdesk.netlify.app/') {
+  const url = new URL(deskUrl);
+  url.hash = new URLSearchParams({newLead:JSON.stringify(deskLeadFields(message, body, project))}).toString();
   return url.href;
 }
