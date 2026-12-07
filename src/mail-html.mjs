@@ -1,0 +1,191 @@
+// HTML email -> isolated srcdoc document.
+// Layers (any one alone blocks script): DOMPurify wash, sandboxed iframe
+// without allow-scripts, and a CSP that also gates remote content.
+// The sender's CSS stays intact inside the frame, so layout is not flattened.
+import {embeddedImageUrl,inlineImageReferences,normalizeContentId} from './inline-images.mjs';
+
+// No allow-scripts. allow-same-origin only lets the reader size the frame.
+export const MAIL_FRAME_SANDBOX='allow-same-origin allow-popups allow-popups-to-escape-sandbox';
+
+export function mailFrameCsp({remoteImages=false}={}) {
+ const remote=remoteImages?' https:':'';
+ return [
+  "default-src 'none'",
+  "img-src data:"+remote,
+  "style-src 'unsafe-inline'",
+  "font-src data:"+remote,
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-src 'none'",
+  "connect-src 'none'",
+  "media-src 'none'",
+  "object-src 'none'",
+ ].join('; ');
+}
+
+const FORBID_TAGS=[
+ 'base','link','meta','title','form','input','button','select','option','optgroup','textarea','datalist',
+ 'iframe','frame','frameset','object','embed','applet','portal','svg','math','audio','video','source',
+ 'track','picture','dialog','template','slot','noscript','script',
+];
+const FORBID_ATTR=['srcset','ping','formaction','action','autofocus','tabindex','contenteditable','popover','draggable'];
+
+export const SANITIZE_OPTIONS=Object.freeze({
+ WHOLE_DOCUMENT:true,
+ RETURN_DOM:true,
+ FORBID_TAGS,
+ FORBID_ATTR,
+ // Legacy <body text/link> colors still ship in mail templates.
+ ADD_ATTR:['text','link','vlink','alink','nowrap'],
+ ALLOW_DATA_ATTR:false,
+ ALLOW_ARIA_ATTR:true,
+ // DOMPurify tests every non-URI attribute value (width="600") against this too,
+ // so scheme-less values must pass. URLs are re-checked below with safeUrl/resolveImage.
+ ALLOWED_URI_REGEXP:/^(?:(?:https?|mailto|tel|cid|data):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+});
+
+const LINK_PROTOCOLS=['https:','http:','mailto:','tel:'];
+const remoteCss=/url\s*\(\s*['"]?\s*(?:https?:)?\/\//i;
+
+export function safeUrl(value,protocols) {
+ try {
+  const url=new URL(String(value||'').trim());
+  return protocols.includes(url.protocol)&&!url.username&&!url.password?url.href:'';
+ } catch {return '';}
+}
+
+// Resolve an image reference. Remote is https only; data: must be raster.
+export function resolveImage(value,images,remoteImages) {
+ const raw=String(value||'').trim();
+ if (/^cid:/i.test(raw)) return {url:embeddedImageUrl(images,normalizeContentId(raw.slice(4))),remote:false};
+ if (/^data:/i.test(raw)) return {url:embeddedImageUrl({x:raw},'x'),remote:false};
+ const external=safeUrl(raw,['https:']);
+ return {url:external&&remoteImages?external:'',remote:Boolean(external)};
+}
+
+const CANVAS={
+ light:{background:'#ffffff',color:'#241d19',link:'#9a3412'},
+ dark:{background:'#1e1e1e',color:'#f5f5f5',link:'#9bc2cf'},
+};
+
+// Minimal defaults, first in <head>, so any sender rule wins.
+// overflow-wrap:break-word (not anywhere) keeps table min-content intact.
+export function baseCss(canvas) {
+ const colors=CANVAS[canvas]||CANVAS.light;
+ return `html{margin:0;padding:0;color-scheme:${canvas==='dark'?'dark':'light'};background:${colors.background};color:${colors.color};overflow:hidden}
+body{margin:0;padding:14px;font:16px/1.45 Arial,Helvetica,sans-serif;overflow-wrap:break-word}
+a{color:${colors.link}}
+img{max-width:100%;height:auto}
+pre{white-space:pre-wrap}
+img:not([src]){color:inherit;font:12px Arial,sans-serif}`;
+}
+
+// Styled mail keeps its own light canvas in dark mode; plain HTML follows the theme.
+export function hasAuthoredColors(root) {
+ if (root.querySelector('style,[bgcolor],[background],font[color],body[text]')) return true;
+ for (const element of root.querySelectorAll('[style]')) {
+  if (/(?:^|;)\s*(?:background(?:-color|-image)?|color)\s*:/i.test(element.getAttribute('style')||'')) return true;
+ }
+ return false;
+}
+
+function replaceInlineCidText(root,images) {
+ const doc=root.ownerDocument;
+ const walker=doc.createTreeWalker(root,4);
+ const nodes=[];
+ while (walker.nextNode()) nodes.push(walker.currentNode);
+ for (const node of nodes) {
+  if (node.parentElement?.closest('style')) continue;
+  const references=inlineImageReferences(node.data);
+  if (!references.length) continue;
+  const fragment=doc.createDocumentFragment();
+  let cursor=0;
+  for (const {start,end,cid} of references) {
+   fragment.append(node.data.slice(cursor,start));
+   const image=doc.createElement('img');
+   const url=embeddedImageUrl(images,cid);
+   image.setAttribute('alt',url?'Embedded image':'[Image unavailable]');
+   if (url) image.setAttribute('src',url);
+   fragment.append(image);
+   cursor=end;
+  }
+  fragment.append(node.data.slice(cursor));
+  node.replaceWith(fragment);
+ }
+}
+
+/**
+ * @param {string} html raw sender HTML
+ * @param {{purify:any,images?:Record<string,string>,remoteImages?:boolean,dark?:boolean}} options
+ * @returns {{srcdoc:string,hasRemote:boolean,canvas:'light'|'dark'}}
+ */
+export function buildMailDocument(html,{purify,images,remoteImages=false,dark=false}) {
+ const root=purify.sanitize(String(html||''),SANITIZE_OPTIONS);
+ const doc=root.ownerDocument;
+ let head=root.querySelector('head');
+ if (!head) {head=doc.createElement('head');root.prepend(head);}
+ let body=root.querySelector('body');
+ if (!body) {body=doc.createElement('body');root.append(body);}
+ let hasRemote=false;
+
+ for (const image of root.querySelectorAll('img')) {
+  const original=image.getAttribute('src')||'';
+  const {url,remote}=resolveImage(original,images,remoteImages);
+  hasRemote||=remote;
+  image.removeAttribute('src');
+  if (url) {
+   image.setAttribute('src',url);
+   if (remote) image.setAttribute('referrerpolicy','no-referrer');
+  } else if (!image.getAttribute('alt')) {
+   // Keep the element so width/height and table layout survive.
+   image.setAttribute('alt',remote?'External image':original?'Image unavailable':'');
+  }
+ }
+ for (const element of root.querySelectorAll('[background]')) {
+  const {url,remote}=resolveImage(element.getAttribute('background'),images,remoteImages);
+  hasRemote||=remote;
+  if (url) element.setAttribute('background',url); else element.removeAttribute('background');
+ }
+ for (const style of root.querySelectorAll('style')) hasRemote||=remoteCss.test(style.textContent||'');
+ for (const element of root.querySelectorAll('[style]')) hasRemote||=remoteCss.test(element.getAttribute('style')||'');
+
+ replaceInlineCidText(body,images);
+
+ for (const link of root.querySelectorAll('a[href],area[href]')) {
+  const href=link.getAttribute('href')||'';
+  if (/^#[^\s]*$/.test(href)) {link.removeAttribute('target');continue;}
+  const url=safeUrl(href,LINK_PROTOCOLS);
+  if (url) {
+   link.setAttribute('href',url);
+   link.setAttribute('target','_blank');
+   link.setAttribute('rel','noopener noreferrer');
+  } else {
+   link.removeAttribute('href');
+   link.removeAttribute('target');
+  }
+ }
+
+ const canvas=dark&&!hasAuthoredColors(root)?'dark':'light';
+ const charset=doc.createElement('meta');
+ charset.setAttribute('charset','utf-8');
+ const csp=doc.createElement('meta');
+ csp.setAttribute('http-equiv','Content-Security-Policy');
+ csp.setAttribute('content',mailFrameCsp({remoteImages}));
+ const referrer=doc.createElement('meta');
+ referrer.setAttribute('name','referrer');
+ referrer.setAttribute('content','no-referrer');
+ const defaults=doc.createElement('style');
+ defaults.textContent=baseCss(canvas);
+ head.prepend(charset,csp,referrer,defaults);
+
+ return {srcdoc:'<!DOCTYPE html>\n'+root.outerHTML,hasRemote,canvas};
+}
+
+export const MIN_ZOOM=0.5;
+
+// Scale wide fixed-width mail down instead of squeezing its tables.
+// Below MIN_ZOOM text gets unreadable, so the reader scrolls sideways instead.
+export function fitRatio(contentWidth,shellWidth) {
+ if (!(shellWidth>0)||!(contentWidth>shellWidth)) return 1;
+ return Math.max(shellWidth/contentWidth,MIN_ZOOM);
+}

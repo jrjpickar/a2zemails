@@ -257,6 +257,19 @@ function attachedFiles(node) {
   type:node.type||'application/octet-stream',size:Number(node.size)||0}];
 }
 
+// Inline images the reader did not show (unreferenced, over budget, bad bytes) stay
+// reachable as attachments instead of vanishing, as Roundcube lists them.
+export function readerAttachments(structure,shownCids=new Set()) {
+ const files=attachedFiles(structure);
+ const listed=new Set(files.map(file=>file.part));
+ const hidden=relatedImages(structure).filter(image=>!listed.has(image.part)&&!shownCids.has(image.cid)).map(image=>{
+  const name=image.dispositionParameters?.filename||image.parameters?.name||
+   'Inline image.'+(image.type.split('/')[1]||'img').replace('jpeg','jpg');
+  return {part:image.part,name:String(name).replace(/[\x00-\x1f\x7f/\\]/g,'_').slice(0,180),type:image.type,size:Number(image.size)||0};
+ });
+ return [...files,...hidden];
+}
+
 function previewType(file,content) {
  if ((file.type==='application/pdf'||/\.pdf$/i.test(file.name)) && content.subarray(0,5).toString()==='%PDF-') return 'application/pdf';
  const raster=safeRasterType(content);
@@ -962,7 +975,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
        } catch { /* A missing inline image should not hide the message. */ }
       }
      }
-     return {body,truncated,...(includeAttachments?{attachments:attachedFiles(message.bodyStructure)}:{}),...(includeSubject?{subject:message.envelope?.subject||''}:{}),...(html&&includeHtml?{html}:{}),...(includeHtml&&includeImages&&(html||Object.keys(images).length)?{images}:{})};
+     return {body,truncated,...(includeAttachments?{attachments:readerAttachments(message.bodyStructure,new Set(Object.keys(images)))}:{}),...(includeSubject?{subject:message.envelope?.subject||''}:{}),...(html&&includeHtml?{html}:{}),...(includeHtml&&includeImages&&(html||Object.keys(images).length)?{images}:{})};
     } finally {lock.release();}
    } finally {imap.close();}
   },
@@ -978,7 +991,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
     try {
      if (String(imap.mailbox.uidValidity)!==generation) return null;
      const message=await imap.fetchOne(uid,{bodyStructure:true},{uid:true});
-     const file=attachedFiles(message?.bodyStructure).find(item=>item.part===part);
+     const file=readerAttachments(message?.bodyStructure).find(item=>item.part===part);
      if (!file) return null;
      if (limit<=0) throw new TypeError('Attachments must total 24 MB or less.');
      const result=await readPart(imap,uid,part,limit);

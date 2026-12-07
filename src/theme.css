@@ -143,6 +143,8 @@ select, kbd, .project-tag, .gray, .attachments h3 span, .chips button { backgrou
 .mail-quote-toggle > summary { width: fit-content; cursor: pointer; font-size: 12px; font-weight: 650; color: var(--muted); }
 .mail-quote-toggle[open] > summary { margin-bottom: 8px; }
 .rich-mail > button { margin-bottom: 10px; cursor: pointer; }
+.rich-mail-frame { min-width: 0; overflow-x: auto; overflow-y: hidden; border-radius: 8px; }
+.rich-mail-frame > iframe { display: block; width: 100%; border: 0; }
 
 .mobile-dock { display: none; }
 @media (max-width:760px) {
