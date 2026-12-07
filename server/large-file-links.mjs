@@ -156,3 +156,18 @@ export function largeFileLinks(env,email,dependencies={}) {
   },
  };
 }
+
+// Safe, specific wording for storage failures. Storage error names and messages never contain credentials.
+export function largeStorageFailure(error) {
+ const name=String(error?.name||error?.Code||'Error').replace(/[^A-Za-z0-9_.-]/g,'').slice(0,60)||'Error';
+ const status=Number(error?.$metadata?.httpStatusCode)||0;
+ const hint=
+  /InvalidAccessKeyId|SignatureDoesNotMatch|AccessDenied|Forbidden|Unauthorized|ExpiredToken/i.test(name)||status===401||status===403
+   ?'Storage rejected the key. Check B2_KEY_ID and B2_APPLICATION_KEY, and that the key can read and write this bucket.'
+  :/NoSuchBucket|NotFound/i.test(name)||status===404
+   ?'Bucket not found. Check B2_BUCKET spelling (case matters) and that B2_ENDPOINT matches the bucket region.'
+  :/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|TimeoutError/i.test(name+String(error?.code||''))
+   ?'Could not reach storage. Check B2_ENDPOINT.'
+  :'Check the storage settings and try again.';
+ return {name,status,message:'Large file storage could not complete the upload ('+name+(status?' '+status:'')+'). '+hint};
+}

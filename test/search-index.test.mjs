@@ -157,3 +157,13 @@ test('large files use Backblaze B2 through its S3 endpoint, and R2 still works a
  assert.equal(url.searchParams.get('uploadId'),'u1');
  assert.equal(url.searchParams.get('X-Amz-Expires'),'3600');
 });
+
+test('large file storage failures give a specific, credential-free hint',async ()=>{
+ const {largeStorageFailure}=await import('../server/large-file-links.mjs');
+ const denied=largeStorageFailure(Object.assign(new Error('Access denied for key 0041234567890ab0000000001'),{name:'AccessDenied',$metadata:{httpStatusCode:403}}));
+ assert.match(denied.message,/AccessDenied 403.*B2_KEY_ID.*read and write/);
+ assert.doesNotMatch(denied.message,/0041234567890ab/);
+ assert.match(largeStorageFailure(Object.assign(new Error('x'),{name:'NoSuchBucket',$metadata:{httpStatusCode:404}})).message,/B2_BUCKET spelling/);
+ assert.match(largeStorageFailure(Object.assign(new Error('x'),{name:'Error',code:'ENOTFOUND'})).message,/B2_ENDPOINT/);
+ assert.match(largeStorageFailure(new Error('x')).message,/Check the storage settings/);
+});

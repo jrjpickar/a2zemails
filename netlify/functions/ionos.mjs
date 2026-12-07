@@ -16,7 +16,7 @@ import {sharedUsage} from '../../server/intel/usage.mjs';
 import nodemailer from 'nodemailer';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { stagedAttachments, stagedFiles, CHUNK_BYTES, MAX_DOWNLOAD_BYTES, UPLOAD_REQUEST_LIMIT } from '../../server/staged-attachments.mjs';
-import { largeFileLinks,largeFileRefs,largeFilesEnabled } from '../../server/large-file-links.mjs';
+import { largeFileLinks,largeFileRefs,largeFilesEnabled,largeStorageFailure } from '../../server/large-file-links.mjs';
 import { indexCoverage,searchIndex } from '../../server/index-search.mjs';
 import { REQUEST_LIMIT } from '../../server/mail-attachments.mjs';
 import { mailboxPreferences } from '../../server/mail-preferences.mjs';
@@ -673,7 +673,10 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     error:error instanceof TypeError?'Invalid contact search.':'HighLevel contacts are temporarily unavailable.',
    },error instanceof TypeError?400:502);
    if (action?.startsWith('large-')) {
-    return reply({error:error instanceof TypeError?error.message:action==='large-download'?'Could not open the download link. Try again.':'Large file storage could not complete the upload. Try again.'},error instanceof TypeError?400:502);
+    if (error instanceof TypeError) return reply({error:error.message},400);
+    const failure=largeStorageFailure(error);
+    console.warn('[Large files] Storage request failed',{action,error:failure.name,status:failure.status});
+    return reply({error:action==='large-download'?'Could not open the download link. '+failure.message.replace(/^Large file storage could not complete the upload \([^)]*\)\. /,''):failure.message},502);
    }
    if (action?.startsWith('attachment')||action==='draft-attachment-chunk') {
     return reply({error:error instanceof TypeError?error.message:'Could not load the attachment. Try again.'},error instanceof TypeError?400:502);
