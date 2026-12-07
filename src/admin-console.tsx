@@ -15,7 +15,7 @@ type NoteRun={finishedAt:string;trigger:string;results:{email:string;status:stri
 
 const actionLabels:Record<string,string>={'sign-in':'Signed in','sign-in-failed':'Failed sign-in','ghl-sign-in':'HighLevel sign-in',
  open:'Opened inbox',send:'Sent email','ask-ai':'Asked AI',export:'Exported CSV','bid-scan':'Started bid scan',team:'Changed team access',
- keywords:'Changed sorting keywords',settings:'Changed HighLevel notes',error:'Server error'};
+ keywords:'Changed sorting keywords',settings:'Changed HighLevel notes',switch:'Opened another mailbox',error:'Server error'};
 const when=(value:string)=>new Date(value).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const errorText=(error:unknown,fallback:string)=>error instanceof Error?error.message:fallback;
 

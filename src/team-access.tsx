@@ -2,7 +2,7 @@ import React,{useEffect,useState,type FormEvent} from 'react';
 import {X} from 'lucide-react';
 
 export type TeamUser={
- email:string;name:string;customName:string;status:'active'|'offboarded';admin:boolean;envListed:boolean;
+ email:string;name:string;customName:string;status:'active'|'offboarded';admin:boolean;role?:'senior'|'admin'|'user';envListed:boolean;
  addedAt:string|null;addedBy:string|null;offboardedAt:string|null;offboardedBy:string|null;revokedAt:number|null;
  ghlSaved:boolean;ghlEnv:boolean;
 };
@@ -91,10 +91,10 @@ export function TeamAccess({request,self,onClose,onChanged,embedded=false}:{requ
        onChange={event=>setEditing({email:user.email,name:event.target.value})}/></label>
       <div className="team-actions"><button className="send" disabled={Boolean(busy)}>Save name</button>
        <button type="button" className="project-tag" disabled={Boolean(busy)} onClick={()=>setEditing(null)}>Cancel</button></div>
-     </form>:<><div><b>{user.name}{user.admin?' · Senior admin':''}</b><small>{user.email}</small>
+     </form>:<><div><b>{user.name}{user.admin?' · Senior admin':user.role==='admin'?' · Admin':''}</b><small>{user.email}</small>
       <small>{user.status==='offboarded'
        ?'Offboarded '+shortDate(user.offboardedAt)+(user.offboardedBy?' by '+user.offboardedBy:'')
-       :user.addedAt?'Added '+shortDate(user.addedAt)+(user.addedBy?' by '+user.addedBy:''):user.admin?'Set by SENIOR_ADMIN_EMAILS':'Listed in IONOS_ALLOWED_MAILBOXES'}</small>
+       :user.addedAt?'Added '+shortDate(user.addedAt)+(user.addedBy?' by '+user.addedBy:''):user.admin?'Set by SENIOR_ADMIN_EMAILS':user.role==='admin'?'Set by ADMIN_EMAILS':'Listed in IONOS_ALLOWED_MAILBOXES'}</small>
       {user.status==='active'&&<small>HighLevel sign-in: {user.ghlSaved?'On (password saved here)':user.ghlEnv?'On (from GHL_IONOS_MAILBOX_PASSWORDS)':'Off'}</small>}</div>
      {ghlEditing===user.email&&<form className="team-rename" onSubmit={event=>void saveGhl(event,user.email)}>
       <label>IONOS mailbox password for {user.email}<input name="password" type="password" autoFocus required maxLength={1024} autoComplete="new-password" disabled={Boolean(busy)}/></label>
@@ -108,12 +108,12 @@ export function TeamAccess({request,self,onClose,onChanged,embedded=false}:{requ
        onClick={()=>setGhlEditing(ghlEditing===user.email?'':user.email)}>{user.ghlSaved?'Change HighLevel password':'Set HighLevel password'}</button>}
       {user.status==='active'&&user.ghlSaved&&<button type="button" className="project-tag" disabled={Boolean(busy)}
        onClick={()=>void run('clear-ghl-password',user.email)}>{busy==='clear-ghl-password:'+user.email?'Removing…':'Remove saved password'}</button>}
-      {!user.admin&&user.status==='active'&&<>
+      {!user.admin&&user.role!=='admin'&&user.status==='active'&&<>
        <button type="button" className="project-tag" disabled={Boolean(busy)} title="End every saved and open session for this mailbox"
         onClick={()=>void run('revoke',user.email)}>{busy==='revoke:'+user.email?'Signing out…':'Sign out everywhere'}</button>
        <button type="button" className="project-tag danger" disabled={Boolean(busy)} onClick={()=>setConfirm(user)}>Offboard</button>
       </>}
-      {!user.admin&&user.status==='offboarded'&&<button type="button" className="project-tag" disabled={Boolean(busy)}
+      {!user.admin&&user.role!=='admin'&&user.status==='offboarded'&&<button type="button" className="project-tag" disabled={Boolean(busy)}
        onClick={()=>void run('onboard',user.email,user.customName)}>{busy==='onboard:'+user.email?'Restoring…':'Restore access'}</button>}
      </div></>}
     </li>)}</ul>

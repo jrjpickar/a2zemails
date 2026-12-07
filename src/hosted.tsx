@@ -3,10 +3,28 @@ import {useState,type FormEvent} from 'react';
 export const rememberedSession='MailboxCookie';
 export const hostedEndpoint='/.netlify/functions/ionos';
 
+// Profile switcher: the mailbox this tab opens. Kept per tab (sessionStorage), like Google's account switcher.
+// The server checks every request: admins open non-senior mailboxes, senior admins open any.
+const activeMailboxKey='a2z-active-mailbox';
+export function activeMailbox() {
+ try { return sessionStorage.getItem(activeMailboxKey)||''; } catch { return ''; }
+}
+export function switchMailbox(email:string) {
+ try { if (email) sessionStorage.setItem(activeMailboxKey,email); else sessionStorage.removeItem(activeMailboxKey); } catch {}
+ location.reload();
+}
+export function clearActiveMailbox() {
+ try { sessionStorage.removeItem(activeMailboxKey); } catch {}
+}
+export function mailboxHeaders(token?:string):Record<string,string> {
+ const mailbox=activeMailbox();
+ return {...(token?{Authorization:token===rememberedSession?token:'Bearer '+token}:{}),...(token&&mailbox?{'X-A2Z-Mailbox':mailbox}:{})};
+}
+
 export async function hostedRequest(action:string, body?:object, token?:string, signal?:AbortSignal) {
  const response = await fetch(hostedEndpoint+'?action='+action,{
   method:body?'POST':'GET',cache:'no-store',signal,
-  headers:{...(token?{Authorization:token===rememberedSession?token:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},
+  headers:{...mailboxHeaders(token),...(body?{'Content-Type':'application/json'}:{})},
   body:body?JSON.stringify(body):undefined,
  });
  const payload = await response.json().catch(()=>null);
@@ -15,6 +33,8 @@ export async function hostedRequest(action:string, body?:object, token?:string, 
   const error=new Error(data.error||(response.status===429?'Too many mailbox requests. Wait a moment and try again.':
    response.status===502||response.status===503||response.status===504?'The mailbox service did not complete the request. Try again.':'IONOS request failed.'));
   Object.assign(error,{status:response.status,reason:data.reason,requestId:data.reference||response.headers.get('x-nf-request-id')});
+  // A mailbox the switcher can no longer open: drop back to the signed-in mailbox on next load.
+  if (data.reason==='mailbox_switch') { try { sessionStorage.removeItem(activeMailboxKey); } catch {} }
   throw error;
  }
  return data;
@@ -23,7 +43,7 @@ export async function hostedRequest(action:string, body?:object, token?:string, 
 // Server-Sent Events over POST (Ask AI streaming). Calls onEvent(name,data) for each event.
 export async function hostedStream(action:string,body:object,token:string|undefined,signal:AbortSignal,onEvent:(event:string,data:any)=>void) {
  const response=await fetch(hostedEndpoint+'?action='+action,{method:'POST',cache:'no-store',signal,
-  headers:{...(token?{Authorization:token===rememberedSession?token:'Bearer '+token}:{}),'Content-Type':'application/json',Accept:'text/event-stream'},
+  headers:{...mailboxHeaders(token),'Content-Type':'application/json',Accept:'text/event-stream'},
   body:JSON.stringify(body)});
  if (!response.ok||!response.body) {
   const data=await response.json().catch(()=>({}));

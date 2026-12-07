@@ -219,6 +219,18 @@ Set `SENIOR_ADMIN_EMAILS` in Netlify **Production → Functions** to a comma-sep
 - **Give access**: enter the IONOS address and display name. The person can sign in right away with their own mailbox password. No redeploy.
 - **Offboard**: blocks sign-in and ends every open or remembered session within 10 seconds, including HighLevel auto sign-in. This also works for addresses listed in `IONOS_ALLOWED_MAILBOXES`. Drafts and signatures stay saved. **Restore access** reverses it.
 - **Sign out everywhere**: ends all current sessions for one mailbox without removing access.
+- **Admins**: set `ADMIN_EMAILS` (comma-separated; `ADMIN_EMAIL` for one) the same way. Admins can always sign in. Like senior admins, they are managed by env, not offboarded in the app. An address in both lists is a senior admin.
+
+### Mailbox switcher (admins and senior admins)
+
+Admins and senior admins get a switch button (down arrow) next to their name in the bottom left, like Google's account switcher. Pick a mailbox to open it in that browser tab; **Back to my mailbox** returns.
+
+- **Admin** (`ADMIN_EMAILS`): opens any active mailbox except a senior admin's.
+- **Senior admin** (`SENIOR_ADMIN_EMAILS`): opens any active mailbox.
+- **Everyone else**: only their own mailbox.
+
+The server checks every request (header `X-A2Z-Mailbox`), so the rule holds even if the browser is changed. The target mailbox needs a saved password (Team access > Set HighLevel password, or `GHL_IONOS_MAILBOX_PASSWORDS`). A yellow banner shows whose mailbox is open. Reading, sending, drafts and Ask AI run as that mailbox. Team access and the Admin console stay tied to the signed-in person. Each switch is logged in Activity as "Opened another mailbox".
+
 - **Rename**: sets the name shown in the bottom left menu. Without a name, the app uses the HighLevel user name, then the mailbox name (for example `jesse.pickar@` shows Jesse Pickar).
 
 The directory is stored in the `team-directory` Netlify Blobs store. `IONOS_ALLOWED_MAILBOXES` still works as the base list. Offboarding does not change the IONOS mailbox itself: change its password or set forwarding in IONOS.
@@ -303,5 +315,9 @@ Groq is removed. Ask AI, sorting, CRM summaries and writing help use Cloudflare 
 | `MCP_READ_ONLY` | Default `true`. Set `false` together with `MCP_WRITE_API_KEY` to allow `email_create_draft` |
 | `MCP_WRITE_API_KEY` | Optional separate key for draft creation |
 | `MCP_IONOS_EMAIL` | Mailbox the MCP server reads (password from `MCP_IONOS_PASSWORD`, `GHL_IONOS_MAILBOX_PASSWORDS` or Team access) |
+| `ADMIN_EMAILS` | Optional. Comma-separated admins. Can open any mailbox except a senior admin's. |
+| `SENIOR_ADMIN_EMAILS` | Comma-separated senior admins. Can open any mailbox and use the Admin console. |
+
+JARVIS / MCP mailbox selection: `MCP_IONOS_EMAIL` is the default mailbox and the actor for role checks. Call `email_list_mailboxes` to see what it may open, then pass `"mailbox":"name@domain"` in any tool's arguments (or send header `X-A2Z-Mailbox`). If `MCP_IONOS_EMAIL` is a senior admin, JARVIS can read every mailbox; if an admin, every non-senior mailbox; otherwise only its own. Metrics take `&mailbox=` the same way. Refusals return `mailbox_not_allowed`.
 
 How it works: a mailbox index (Netlify Blobs, `mail-index`) is synced incrementally by IMAP UID and backfilled at the 9 AM and 3 PM runs. Searching, filtering, counting, dates and metrics run in code over that index. Ask AI routes common questions to tools in code, asks the model to plan only when needed, then streams an answer that cites emails as [1], [2]. Actions (drafts, mark read, star, archive, reminders) show a preview and run only after Confirm, once. MCP: `POST https://<site>/mcp` with `Authorization: Bearer <MCP_API_KEY>`. Metrics: `GET https://<site>/api/mcp/email-metrics?dateFrom=YYYY-MM-DD&dateTo=YYYY-MM-DD`.

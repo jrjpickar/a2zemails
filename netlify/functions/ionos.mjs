@@ -24,6 +24,7 @@ import { createHighLevelLogin } from '../../server/ghl-sso.mjs';
 import { ImapFlow } from 'imapflow';
 import { createIonosMailbox, ionosConfig } from '../../server/ionos.mjs';
 import { seniorAdmins, teamDirectory } from '../../server/team-directory.mjs';
+import { MailboxSwitchError, mailboxAdmins, resolveMailboxSwitch, switchableMailboxes } from '../../server/mailbox-roles.mjs';
 
 const mailboxSignInError = 'Could not sign in. Use your full IONOS mailbox address and mailbox password. A2Z must also enable the mailbox for direct sign-in.';
 const lifetime = 2 * 60 * 60 * 1000;
@@ -75,6 +76,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
  const allowed = new Set((env.IONOS_ALLOWED_MAILBOXES||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean));
  const admins = seniorAdmins(env);
  for (const email of admins) allowed.add(email);
+ for (const email of mailboxAdmins(env)) allowed.add(email);
  const ready = enabled && allowed.size>0 && (env.SESSION_SECRET||'').length>=32;
  const directory = ready ? directoryFactory(env) : null;
  const admin = ready ? adminFactory() : null;
@@ -192,7 +194,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     return {status:problems.length?'warn':'ok',detail:'Last run posted '+posted+' notes'+(problems.length?'. Issues: '+problems.map(item=>item.email+' ('+(item.detail||item.status)+')').join(', '):'')};
    },
    'Configuration':async()=>missing.length?{status:'warn',detail:'Missing: '+missing.join(', ')}:
-    {detail:allowed.size+' allowed mailboxes, '+admins.size+' senior admin(s)'},
+    {detail:allowed.size+' allowed mailboxes, '+admins.size+' senior admin(s), '+mailboxAdmins(env).size+' admin(s)'},
   };
  }
  function intelFor(login,mailbox,options={}) {
@@ -253,14 +255,32 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
    }
    const cookie=usesCookie && request.headers.get('cookie')?.match(/(?:^|;\s*)__Host-a2z-mail=([A-Za-z0-9_-]+)(?=;|$)/)?.[1];
    session=decrypt(key,usesCookie?(cookie?'Bearer '+cookie:null):authorization);
-   const login = session?.highLevel ? await highLevel?.getCredentials(session.highLevel) : session;
-   const access = login ? await directory.access(login.email,session.issued) : null;
-   if (!login || !access.allowed) return reply({
+   // actor: the signed-in person. login: the mailbox this request opens (actor's own, or one picked in the profile switcher).
+   const actor = session?.highLevel ? await highLevel?.getCredentials(session.highLevel) : session;
+   const access = actor ? await directory.access(actor.email,session.issued) : null;
+   if (!actor || !access.allowed) return reply({
     error:'Sign in to your IONOS mailbox again.',
     reason:session?.highLevel?'ghl_mailbox':'session_expired',
    },401,usesCookie?sessionCookie('',0):undefined);
-   const profile = {email:login.email,admin:access.admin,
-    name:access.namedByAdmin?access.name:(session.highLevel?.name||access.name)};
+   const actorName = access.namedByAdmin?access.name:(session.highLevel?.name||access.name);
+   if (action==='mailboxes' && request.method==='GET') {
+    return reply({role:access.role,mailboxes:access.role==='user'?[]:await switchableMailboxes(env,directory,actor.email)});
+   }
+   let login = actor;
+   const requested = request.headers.get('x-a2z-mailbox');
+   if (requested && requested.trim().toLowerCase()!==actor.email) {
+    try { login = await resolveMailboxSwitch(env,directory,actor,requested); }
+    catch (error) {
+     if (!(error instanceof MailboxSwitchError)) throw error;
+     return reply({error:error.message,reason:'mailbox_switch'},error.status);
+    }
+    console.info('[Switch] '+actor.email+' opened '+login.email+' ('+(action||'')+')');
+    await admin.record(actor.email,'switch',{throttle:true});
+   }
+   const switched = login.email!==actor.email;
+   const profile = {email:login.email,admin:access.admin,role:access.role,
+    name:switched?(await directory.access(login.email)).name:actorName,
+    ...(switched?{actor:{email:actor.email,name:actorName}}:{})};
    if (usesCookie && action==='session' && request.method==='GET') {
     const renew=session.device===true && Date.now()-session.issued>=deviceRenewAfter;
     const token=renew?encrypt(key,{email:session.email,password:session.password,device:true},deviceSeconds*1000):'';
@@ -337,30 +357,30 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
       throw new TypeError('Could not reach IONOS to check the password. Try again.');
      } finally { client.close(); }
     }
-    const users=await directory.update(login.email,input);
-    console.info('[Team] '+login.email+' ran '+input.op+' for '+String(input.email).toLowerCase());
-    await admin.record(login.email,'team');
+    const users=await directory.update(actor.email,input);
+    console.info('[Team] '+actor.email+' ran '+input.op+' for '+String(input.email).toLowerCase());
+    await admin.record(actor.email,'team');
     return reply({users});
    }
    if (action?.startsWith('admin-') && !access.admin) return reply({error:'Only a senior admin can open the admin console.'},403);
    if (action==='admin-keywords' && request.method==='GET') return reply({keywords:await admin.keywords(true)});
    if (action==='admin-keywords' && request.method==='POST') {
-    const keywords=await admin.updateKeywords(login.email,await readInput(request,2048));
-    await admin.record(login.email,'keywords');
+    const keywords=await admin.updateKeywords(actor.email,await readInput(request,2048));
+    await admin.record(actor.email,'keywords');
     return reply({keywords});
    }
    if (action==='admin-activity' && request.method==='GET') {
     const [activity,users]=await Promise.all([admin.activity({days:url.searchParams.get('days')}),directory.list()]);
     return reply({...activity,team:users.map(({email,name,status,admin:isAdmin})=>({email,name,status,admin:isAdmin}))});
    }
-   if (action==='admin-health' && request.method==='GET') return reply(await healthChecks(healthFor(login)));
+   if (action==='admin-health' && request.method==='GET') return reply(await healthChecks(healthFor(actor)));
    if (action==='admin-notes' && request.method==='GET') {
     return reply({settings:await notes.settings(),lastRun:await notes.lastRun(),
      setup:{writeToken:Boolean(env.GHL_CONVERSATIONS_PIT_TOKEN?.trim()),readToken:Boolean(env.GHL_CONTACTS_PIT_TOKEN?.trim()),ready:Boolean(notesSetup)}});
    }
    if (action==='admin-notes' && request.method==='POST') {
-    const settings=await notes.saveSettings(await readInput(request,2048),login.email);
-    await admin.record(login.email,'settings');
+    const settings=await notes.saveSettings(await readInput(request,2048),actor.email);
+    await admin.record(actor.email,'settings');
     return reply({settings});
    }
    if (action==='admin-sort-now' && request.method==='POST') {

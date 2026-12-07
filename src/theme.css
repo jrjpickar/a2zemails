@@ -363,3 +363,21 @@ select, kbd, .project-tag, .gray, .attachments h3 span, .chips button { backgrou
  font-weight: 600;
  text-align: center;
 }
+
+/* Mailbox profile switcher */
+.sidebar-end { position: relative; }
+.mailbox-switcher { color: var(--ink); left: 0; bottom: 56px; width: min(300px, 86vw); padding: 8px; display: grid; gap: 6px; max-height: 60vh; overflow: auto; }
+.mailbox-switcher header { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px; }
+.mailbox-switcher header button { width: auto; padding: 4px; }
+.mailbox-switcher input { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+.mailbox-switcher ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.mailbox-switcher li button { justify-content: flex-start; gap: 10px; }
+.mailbox-switcher li button > span:nth-child(2) { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.mailbox-switcher li small { color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.mailbox-switcher .profile-avatar { flex: none; }
+.switch-banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 16px; font-size: 12px; background: #fbefcf; color: #5c430b; border-bottom: 1px solid #eadfbf; }
+.switch-banner .project-tag { margin-left: auto; cursor: pointer; }
+.mailbox-switcher .profile-avatar { background: var(--hover); color: var(--ink); width: 28px; height: 28px; }
+.mailbox-switcher li small, .mailbox-switcher li b { color: inherit; }
+.mailbox-switcher li small { opacity: .72; }
+.not-spam { cursor: pointer; margin-left: 4px; }

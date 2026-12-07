@@ -76,7 +76,8 @@ export type MailBody={attachments?:import('./attachment-preview').MailAttachment
 
 export function RichMail({html,images,dark}:{html:string;images?:Record<string,string>;dark:boolean}) {
  const host=useRef<HTMLDivElement>(null);
- const [showPictures,setShowPictures]=useState(false);
+ // External images load by default. Hide applies to the open email only.
+ const [showPictures,setShowPictures]=useState(true);
  const [hasRemote,setHasRemote]=useState(false);
  const source=useMemo(()=>purify.sanitize(html,cleanOptions),[html]);
 
@@ -171,7 +172,7 @@ export function RichMail({html,images,dark}:{html:string;images?:Record<string,s
  },[source,images,dark,showPictures]);
 
  return <div className="rich-mail">
-  {hasRemote&&!showPictures&&<button type="button" className="project-tag" onClick={()=>setShowPictures(true)}>Show external images</button>}
+  {hasRemote&&<button type="button" className="project-tag" aria-pressed={!showPictures} onClick={()=>setShowPictures(value=>!value)}>{showPictures?'Hide external images':'Show external images'}</button>}
   <div ref={host}/>
  </div>;
 }

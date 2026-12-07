@@ -1,5 +1,6 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {teamDirectory} from '../team-directory.mjs';
+import {resolveMailboxSwitch} from '../mailbox-roles.mjs';
 
 // Server-to-server auth for the email MCP server and metrics endpoint.
 // MCP_API_KEY: read access. MCP_WRITE_API_KEY: write tools, only when MCP_READ_ONLY=false.
@@ -19,9 +20,16 @@ export function mcpAccess(env,request) {
 }
 
 // The mailbox the MCP server reads: MCP_IONOS_EMAIL with MCP_IONOS_PASSWORD, the HighLevel mapping, or a password saved in Team access.
-export async function mcpMailbox(env,{directoryFactory=teamDirectory}={}) {
+// JARVIS may ask for another mailbox (requested). MCP_IONOS_EMAIL is the actor: an admin opens non-senior mailboxes,
+// a senior admin opens any, anyone else only its own. Refusals throw MailboxSwitchError.
+export async function mcpMailbox(env,{directoryFactory=teamDirectory,requested=''}={}) {
  const email = env.MCP_IONOS_EMAIL?.trim().toLowerCase();
  if (!email) return null;
+ const target = String(requested||'').trim().toLowerCase();
+ if (target && target!==email) {
+  const switched = await resolveMailboxSwitch(env,directoryFactory(env),{email,password:null},target);
+  return {...switched,actor:email};
+ }
  let password = env.MCP_IONOS_PASSWORD;
  if (!password) {
   try { password = Object.entries(JSON.parse(env.GHL_IONOS_MAILBOX_PASSWORDS||'{}')).find(([key])=>key.trim().toLowerCase()===email)?.[1]; } catch {}

@@ -1,17 +1,16 @@
 import {getStore} from '@netlify/blobs';
 import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypto';
+import {mailboxAdmins,roleOf,seniorAdmins} from './mailbox-roles.mjs';
+
+export {seniorAdmins};
 
 // Team access directory. Senior admins (SENIOR_ADMIN_EMAILS) onboard and offboard mailboxes
 // from the app without editing IONOS_ALLOWED_MAILBOXES or redeploying.
-// Effective access: senior admins, plus env-listed and onboarded mailboxes, minus offboarded mailboxes.
+// Effective access: senior admins and admins (ADMIN_EMAILS), plus env-listed and onboarded mailboxes, minus offboarded mailboxes.
 
 const directoryKey = 'directory';
 const mailboxAddress = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/u;
 const listFrom = value => (value||'').split(',').map(entry=>entry.trim().toLowerCase()).filter(Boolean);
-
-export function seniorAdmins(env) {
- return new Set([...listFrom(env.SENIOR_ADMIN_EMAILS),...listFrom(env.SENIOR_ADMIN_EMAIL)]);
-}
 
 export function displayName(email,name) {
  const given = typeof name==='string' ? name.replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,80) : '';
@@ -68,6 +67,7 @@ function normalize(data) {
 export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-directory',consistency:'strong'}),now=Date.now,ttl=10_000}={}) {
  const envAllowed = new Set(listFrom(env.IONOS_ALLOWED_MAILBOXES));
  const admins = seniorAdmins(env);
+ const mailAdmins = mailboxAdmins(env);
  const key = credentialKey(env.SESSION_SECRET);
  const envGhl = envGhlMailboxes(env.GHL_IONOS_MAILBOX_PASSWORDS);
  let store;
@@ -90,7 +90,7 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
   return cache;
  }
  function entryAccess(email,entry) {
-  if (admins.has(email)) return true;
+  if (admins.has(email) || mailAdmins.has(email)) return true;
   if (entry?.status==='offboarded') return false;
   return envAllowed.has(email) || entry?.status==='active';
  }
@@ -101,6 +101,7 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
   return {
    allowed: entryAccess(address,entry) && !revoked,
    admin: admins.has(address),
+   role: roleOf(env,address),
    name: displayName(address,entry?.name),
    namedByAdmin: Boolean(entry?.name),
   };
@@ -113,13 +114,13 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
  }
  async function list() {
   const {users} = await read(true);
-  const emails = new Set([...admins,...envAllowed,...Object.keys(users)]);
+  const emails = new Set([...admins,...mailAdmins,...envAllowed,...Object.keys(users)]);
   return [...emails].sort().map(email=>{
    const entry = users[email]||{};
    return {
     email,name:displayName(email,entry.name),customName:entry.name||'',
     status:entryAccess(email,entry)?'active':'offboarded',
-    admin:admins.has(email),envListed:envAllowed.has(email),
+    admin:admins.has(email),role:roleOf(env,email),envListed:envAllowed.has(email),
     addedAt:entry.addedAt||null,addedBy:entry.addedBy||null,
     offboardedAt:entry.status==='offboarded'?entry.offboardedAt||null:null,
     offboardedBy:entry.status==='offboarded'?entry.offboardedBy||null:null,
@@ -134,6 +135,7 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
   if (!['onboard','offboard','revoke','rename','set-ghl-password','clear-ghl-password'].includes(op)) throw new TypeError('Unknown team action.');
   if (!mailboxAddress.test(email) || email.length>254) throw new TypeError('Enter a full mailbox address.');
   if (admins.has(email) && ['onboard','offboard','revoke'].includes(op)) throw new TypeError('Senior admins are managed with SENIOR_ADMIN_EMAILS.');
+  if (mailAdmins.has(email) && ['onboard','offboard','revoke'].includes(op)) throw new TypeError('Admins are managed with ADMIN_EMAILS.');
   if (op==='set-ghl-password') {
    if (!key) throw new TypeError('SESSION_SECRET must be set to save HighLevel passwords.');
    if (typeof input.password!=='string' || !input.password || input.password.length>1024) throw new TypeError('Enter the mailbox password.');
@@ -173,5 +175,5 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
   }
   throw new Error('The team directory changed. Try again.');
  }
- return {admins,envAllowed,access,credential,list,update};
+ return {admins,mailAdmins,envAllowed,access,credential,list,update};
 }

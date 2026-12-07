@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Download} from 'lucide-react';
-import {hostedEndpoint,hostedRequest,rememberedSession} from './hosted';
+import {hostedEndpoint,hostedRequest,mailboxHeaders} from './hosted';
 
 type Lead={id:string;project:string;address:string;company:string;date:string;contact:string;email:string;phone:string;multipleGcs:boolean};
 type Data={complete:boolean;bookingEnabled:boolean;total:number;leads:Lead[]};
@@ -31,7 +31,7 @@ export function QualifiedBids({token,message,reportVersion=0}:{token:string;mess
   setPending(true);setError('');
   try {
    const response=await fetch(hostedEndpoint+'?action=bid-qualified-csv',{
-    cache:'no-store',headers:{Authorization:token===rememberedSession?token:'Bearer '+token},
+    cache:'no-store',headers:mailboxHeaders(token),
    });
    if (!response.ok) throw new Error((await response.json().catch(()=>null))?.error||'Could not export the CSV.');
    const url=URL.createObjectURL(await response.blob());

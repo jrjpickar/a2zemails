@@ -1028,6 +1028,13 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
      if (permanent) {
       if (!await imap.messageDelete(uid,{uid:true})) return {error:'The message could not be deleted. Refresh the mailbox and try again.'};
      } else if (target) {
+      // Leaving Spam: tag $NotJunk (and drop $Junk) so the server spam filter learns. Best effort; the move still runs.
+      if (source && folderName(source)==='Spam' && destination!=='Spam' && destination!=='Trash') {
+       try {
+        await imap.messageFlagsRemove(uid,['$Junk','Junk'],{uid:true});
+        await imap.messageFlagsAdd(uid,['$NotJunk','NotJunk'],{uid:true});
+       } catch { /* Some servers reject custom keywords. */ }
+      }
       if (target.path!==path && !await imap.messageMove(uid,target.path,{uid:true})) {
        return {error:'The message could not be moved. Refresh the mailbox and try again.'};
       }

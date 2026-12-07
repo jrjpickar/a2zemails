@@ -80,7 +80,7 @@ test('hosted team routes are limited to senior admins and offboarding ends sessi
  assert.equal((await call('login',{body:{email:'hire@a2z.example',password:'fixture-only'}})).status,401);
 
  const mail=await (await call('mail',{token:adminToken})).json();
- assert.deepEqual(mail.profile,{email:admin,admin:true,name:'Jesse'});
+ assert.deepEqual(mail.profile,{email:admin,admin:true,role:'senior',name:'Jesse'});
  assert.equal((await call('team',{token:crewToken})).status,403);
  assert.equal((await call('team',{token:crewToken,body:{op:'offboard',email:admin}})).status,403);
 
