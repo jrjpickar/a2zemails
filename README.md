@@ -62,6 +62,23 @@ Compose autosaves hosted drafts as you type. **Save draft** confirms the save an
 
 Test with one approved mailbox. Sign in, refresh Inbox, type a known correspondent in To, then send a test message to yourself. Confirm delivery and the copy in Sent. Repeat inside the target HighLevel sub-account. Real Netlify-to-IONOS connectivity and the HighLevel iframe remain unverified.
 
+### Large files (Backblaze B2)
+
+Large attachments upload from the browser straight to a private Backblaze B2 bucket through its S3-compatible API, then go out as time-limited download links. Set these for the **Functions** scope and redeploy:
+
+| Key | Value |
+| --- | --- |
+| `B2_KEY_ID` | Application key ID (keyID) |
+| `B2_APPLICATION_KEY` | Application key secret |
+| `B2_BUCKET` | Private bucket name |
+| `B2_ENDPOINT` | The bucket's S3 endpoint, for example `https://s3.us-west-004.backblazeb2.com` |
+
+Uploads use 64 MiB parts, four at a time, and resume if interrupted. One message can carry up to 10 files totaling 200 GB. The bucket CORS rules must allow browser `PUT` and expose the `ETag` response header. Cloudflare R2 variables (`R2_ACCOUNT_ID`, `ATTACHMENT_STORAGE_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) still work only when no `B2_` variable is set.
+
+### Search index fill
+
+`index-sync-scheduled` queues `index-sync-background` every hour to fill each mailbox's search index. Set `BID_DRY_RUN_TOKEN` (32 or more characters). Mailboxes need a saved password in Admin console > Team, `GHL_IONOS_MAILBOX_PASSWORDS`, or `MCP_IONOS_EMAIL` with `MCP_IONOS_PASSWORD`.
+
 ### Embed the sandbox in HighLevel
 
 Deploy the repository to Netlify as a sandbox, then add its HTTPS URL under HighLevel **Settings → Custom Menu Links** and choose **Open in an Embedded Page (iFrame)**. The Netlify CSP allows `https://app.gohighlevel.com` to frame the sandbox. If your agency uses a white-label hostname, add its exact HTTPS origin to the `frame-ancestors` directive in `netlify.toml`, then redeploy. Avoid adding an additional frame-blocking header such as `X-Frame-Options: SAMEORIGIN`.

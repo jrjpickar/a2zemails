@@ -1,6 +1,6 @@
 import {inlineImageReferences} from './inline-images.mjs';
 /// <reference types="vite/client" />
-import {scopedMailMatches} from './mail-search-scope.mjs';
+import {addSpans,scopedMailMatches,shouldContinueSearch,splitByScanBudget,SEARCH_MAX_CALLS,SEARCH_SCAN_LIMIT} from './mail-search-scope.mjs';
 import {SearchFilters,defaultSearchFilters,type SearchFiltersValue} from './search-filters';
 import {downloadMailCsv,mailCsvHeader,mailCsvRows} from './mail-csv.mjs';
 import React,{useEffect,useMemo,useState} from 'react';
@@ -10,7 +10,7 @@ import {categories,projects,seed,classify,matchProject,searchMail,initialState,t
 import {deskLeadFields} from './desk-lead.mjs';
 import {NewLeadDialog,type LeadFields} from './new-lead-form';
 import {RichMail,type MailBody} from './rich-mail';
-import {uploadLargeFile,type LargeFile} from './large-upload';
+import {uploadLargeFile,LARGE_UPLOAD_LIMIT,type LargeFile} from './large-upload';
 import {AttachmentPreview,type AttachmentSource,type MailAttachment,type ForwardedAttachment} from './attachment-preview';
 import {useComposePosition} from './compose-position';
 import {MessageText} from './message-text';
@@ -192,6 +192,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  const [mailSearch,setMailSearch]=useState<{query:string;mail:Message[];next:SearchCursor[]}>({query:'',mail:[],next:[]});
  const [searchBusy,setSearchBusy]=useState(false);
  const [searchError,setSearchError]=useState('');
+ const [indexNote,setIndexNote]=useState('');
  const [searchFilters,setSearchFilters]=useState<SearchFiltersValue>(defaultSearchFilters);
  const searchRevision=React.useRef(0);
  const searchAbort=React.useRef<AbortController|null>(null);
@@ -593,23 +594,45 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   searchAbort.current=controller;
   setSearchBusy(true);
   setSearchError('');
-  let cursor=positions;
   let resultsSeen=0;
   const failed=new Set<string>();
+  const scanned:Record<string,number>={};
+  let paused:SearchCursor[]=[];
+  const merge=(rows:Message[],next:SearchCursor[])=>setMailSearch(previous=>{
+   const known=new Map(previous.query===searchKey?previous.mail.map(item=>[item.id,item]):[]);
+   for (const item of rows) known.set(item.id,item);
+   return {query:searchKey,mail:[...known.values()],next};
+  });
   try {
-   for (let page=0;page<4;page++) {
-    const data:{mail:Message[];next:SearchCursor[];failed:string[];deferred:boolean}=await liveRequest(
+   // Indexed mail answers instantly. The live IONOS scan below then adds anything newer or not yet indexed.
+   if (!positions) {
+    try {
+     const hit:{mail:Message[];coverage:{messages:number;complete:number;folders:number;lastSync:string|null}|null}=await liveRequest(
+      'mail-index-search',{query:term,scope},controller.signal);
+     if (revision!==searchRevision.current||controller.signal.aborted) return;
+     merge(hit.mail,[]);
+     resultsSeen+=hit.mail.length;
+     const coverage=hit.coverage;
+     setIndexNote(coverage?'Indexed '+coverage.messages.toLocaleString()+' messages · '+coverage.complete+' of '+coverage.folders+' folders fully indexed.':'');
+    } catch(error) {
+     if (revision!==searchRevision.current||controller.signal.aborted) return;
+     setIndexNote('');
+    }
+   }
+   let cursor=positions;
+   for (let call=0;call<SEARCH_MAX_CALLS;call++) {
+    const data:{mail:Message[];next:SearchCursor[];failed:string[];spans?:{path:string;span:number}[]}=await liveRequest(
      'mail-search',{query:term,scope,positions:cursor},controller.signal);
     if (revision!==searchRevision.current||controller.signal.aborted) return;
-    setMailSearch(previous=>{
-     const rows=new Map(previous.query===searchKey?previous.mail.map(item=>[item.id,item]):[]);
-     for (const item of data.mail) rows.set(item.id,item);
-     return {query:searchKey,mail:[...rows.values()],next:data.next};
-    });
+    addSpans(scanned,data.spans);
+    const all=[...data.next,...paused];
+    merge(data.mail,all);
     for (const path of data.failed||[]) failed.add(path);
     resultsSeen+=data.mail.length;
-    cursor=data.next;
-    if (!cursor.length||!data.deferred&&(resultsSeen>0||failed.size>0)) break;
+    const split=splitByScanBudget(data.next,scanned);
+    paused=[...split.paused,...paused];
+    cursor=split.active;
+    if (!shouldContinueSearch({activeCursors:cursor.length,resultsSeen,callsDone:call+1,failedFolders:failed.size})) break;
    }
    if (positions) setLimit(value=>value+100);
    if (failed.size) setSearchError('Some folders did not respond. You can retry from where the search stopped.');
@@ -960,8 +983,8 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
     return;
    }
    const existing=draft.largeFiles||[];
-   if (existing.length+files.length>10||existing.reduce((sum,file)=>sum+file.size,0)+incomingBytes>1024*1024*1024) {
-    setToast('Download links can total up to 1 GB across 10 files.');
+   if (existing.length+files.length>10||existing.reduce((sum,file)=>sum+file.size,0)+incomingBytes>LARGE_UPLOAD_LIMIT) {
+    setToast('Download links can total up to 200 GB across 10 files.');
     return;
    }
    void performSave(async()=>{
@@ -1273,6 +1296,8 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   {searchBusy&&<p role="status">{scope.folder?'Searching '+scope.folder+' on IONOS…':'Searching IONOS across all folders…'}</p>}
   {searchError&&<p role="alert">{searchError} {!searchBusy&&<button className="project-tag" type="button"
    onClick={()=>void searchOlder(activeSearch,searchRevision.current,mailSearch.query===searchKey&&mailSearch.next.length?mailSearch.next:undefined)}>Retry search</button>}</p>}
+  {indexNote&&<p role="status">{indexNote}</p>}
+  {!searchBusy&&!searchError&&mailSearch.query===searchKey&&mailSearch.next.length>0&&<p role="status">Searched the newest {SEARCH_SCAN_LIMIT.toLocaleString()} messages per folder. Older mail has not been searched yet.</p>}
   {!searchBusy&&mailSearch.query===searchKey&&mailSearch.next.length>0&&<button className="load"
    onClick={()=>void searchOlder(activeSearch,searchRevision.current,mailSearch.next)}>Search older messages</button>}
  </>}</div>

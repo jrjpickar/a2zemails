@@ -17,6 +17,7 @@ import nodemailer from 'nodemailer';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { stagedAttachments, stagedFiles, CHUNK_BYTES, MAX_DOWNLOAD_BYTES, UPLOAD_REQUEST_LIMIT } from '../../server/staged-attachments.mjs';
 import { largeFileLinks,largeFileRefs,largeFilesEnabled } from '../../server/large-file-links.mjs';
+import { indexCoverage,searchIndex } from '../../server/index-search.mjs';
 import { REQUEST_LIMIT } from '../../server/mail-attachments.mjs';
 import { mailboxPreferences } from '../../server/mail-preferences.mjs';
 import { createHighLevelLogin } from '../../server/ghl-sso.mjs';
@@ -421,10 +422,12 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     const input=await readInput(request,2048);
     return reply({contacts:await lookupContacts(contacts,input?.query)});
    }
-   if (['large-start','large-finish','large-abort','large-download'].includes(action)&&request.method==='POST') {
+   if (['large-start','large-sign','large-parts','large-finish','large-abort','large-download'].includes(action)&&request.method==='POST') {
     const input=await readInput(request,16000);
     const storage=largeFileLinks(env,login.email);
     if (action==='large-start') return reply(await storage.begin(input));
+    if (action==='large-sign') return reply(await storage.sign(input));
+    if (action==='large-parts') return reply(await storage.parts(input));
     if (action==='large-download') {
      const [file]=await storage.links(input?.draftId,[input?.file],{expiresIn:300});
      return reply(file);
@@ -492,6 +495,14 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     const result=await mailbox.olderMail(await readInput(request,4096));
     if (result.resetRequired) return reply({error:'This folder changed. Refresh the mailbox, then load older mail again.'},409);
     return reply(result);
+   }
+   if (action==='mail-index-search' && request.method==='POST') {
+    const input=await readInput(request,8192);
+    searchIndex([],input);
+    let loaded;
+    try { loaded=await intelFor(login,mailbox,{timeBudget:4000,backfillLimit:300}).index(); }
+    catch { return reply({mail:[],total:0,coverage:null,unavailable:true}); }
+    return reply({...searchIndex(loaded.rows,input),coverage:indexCoverage(loaded.status)});
    }
    if (action==='mail-search' && request.method==='POST') {
     const input=await readInput(request,512000);
@@ -671,7 +682,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     if (error instanceof TypeError) return reply({error:error.message},400);
     return reply({error:action==='upload'?'The file could not upload. Try attaching it again.':'Mailbox drafts or signatures could not sync. Try again.'},502);
    }
-   if (action==='mail-search'&&error instanceof TypeError) return reply({error:error.message},400);
+   if ((action==='mail-search'||action==='mail-index-search')&&error instanceof TypeError) return reply({error:error.message},400);
    if (error instanceof TypeError) return reply({error:action==='send'?error.message:'Check your mailbox settings or message fields.'},400);
    if (error.authenticationFailed || error.code==='EAUTH' || error.serverResponseCode==='AUTHENTICATIONFAILED') {
     if (session?.highLevel) {

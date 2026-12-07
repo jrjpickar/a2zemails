@@ -1,5 +1,6 @@
 import {inlineImageReferences,normalizeContentId} from '../src/inline-images.mjs';
-import {dateOnly,searchTerms} from '../src/mail-search-scope.mjs';
+import {dateOnly,fold,searchTerms,splitNegation,SEARCH_WINDOW} from '../src/mail-search-scope.mjs';
+import {decodeEntities,decodeText} from './text-decode.mjs';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
@@ -8,7 +9,7 @@ import { MAX_STAGED_BYTES } from './staged-attachments.mjs';
 import { mailAttachments } from './mail-attachments.mjs';
 import { groqCategories } from './groq-classification.mjs';
 import { cloudflareConfig } from './cloudflare-ai.mjs';
-import { classify as classifyBase, keywordCategory, currentMessageText } from '../src/model.mjs';
+import { classify as classifyBase, keywordCategory, currentMessageText, projects, projectMatches } from '../src/model.mjs';
 
 // The project list in src/model.mjs is sandbox sample data (Harbor Point, Westfield, Riverside, Civic Center).
 // Matching real mail against it tagged any email naming Riverside or Westfield as an active project, including bid invites.
@@ -96,31 +97,48 @@ function searchScope(input) {
  return {folder,field,since,before};
 }
 
+// A project qualifier matches the project's name, id, GC and every alias, because mail is assigned to a
+// project by those words and the project name itself is often absent from the message text.
+function projectCriterion(value) {
+ const words=new Set();
+ const needle=fold(value);
+ for (const project of projects.filter(item=>projectMatches(item,needle))) {
+  for (const word of [project.name,project.id,...project.aliases]) words.add(word);
+ }
+ if (!words.size) return {text:value};
+ const options=[...words].map(text=>({text}));
+ return options.length>1?{or:options}:options[0];
+}
+
 function searchCriteria(query,scope={}) {
  const terms=searchTerms(query);
  const criteria=[];
  const attachments=[];
- for (const term of terms) {
+ const excluded=[];
+ for (const raw of terms) {
+  const {negated,term}=splitNegation(raw);
   const match=term.match(/^(from|to|subject|project|date|attachment|is):(.*)$/i);
   const field=match?.[1].toLowerCase();
   const value=(match?.[2]??term).replaceAll('"','').trim();
   if (!value) continue;
+  const add=criterion=>criteria.push(negated?{not:criterion}:criterion);
   if (field==='is') {
    const flag={starred:{flagged:true},unread:{seen:false},read:{seen:true}}[value.toLowerCase()];
-   if (flag) criteria.push(flag);
+   if (flag) add(flag);
    continue;
   }
-  if (field==='attachment') {attachments.push(value.toLowerCase());continue;}
+  if (field==='attachment') {(negated?excluded:attachments).push(value.toLowerCase());continue;}
   if (field==='date'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))) {
-   criteria.push({on:new Date(value+'T12:00:00Z')});continue;
+   add({on:new Date(value+'T12:00:00Z')});continue;
   }
-  if (field==='to') {criteria.push({or:[{to:value},{cc:value}]});continue;}
+  if (field==='to') {add({or:[{to:value},{or:[{cc:value},{bcc:value}]}]});continue;}
+  if (field==='project') {add(projectCriterion(value));continue;}
   const key=field==='from'||field==='subject'?field:field?'text':scope.field||'text';
-  criteria.push({[key]:value});
+  add({[key]:value});
  }
  // IMAP keys are ANDed. De Morgan's law preserves repeated fields such as two text terms.
  const filter=criteria.length>1?{not:{or:criteria.map(value=>({not:value}))}}:criteria[0]||{all:true};
- return {filter:{...filter,...(scope.since?{since:scope.since}:{}),...(scope.before?{before:scope.before}:{})},attachments};
+ return {filter:{...filter,...(scope.since?{since:scope.since}:{}),...(scope.before?{before:scope.before}:{})},attachments,excluded};
 }
 
 const detailLimit = 1024 * 1024;
@@ -146,7 +164,6 @@ function previewPart(structure) {
  const parts = textParts(structure);
  return parts.find(part=>part.type==='text/plain') || parts.find(part=>part.type==='text/html') || null;
 }
-const htmlEntities = {nbsp:' ',amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",'#39':"'"};
 export function decodePreview(part, raw) {
  let bytes = raw;
  const encoding = String(part.encoding||'').toLowerCase();
@@ -163,12 +180,9 @@ export function decodePreview(part, raw) {
   }
   bytes = Buffer.from(out);
  }
- let text;
- try { text = new TextDecoder(part.charset||'utf-8').decode(bytes); }
- catch { text = bytes.toString('utf8'); }
+ let text = decodeText(bytes,part.charset);
  if (part.type==='text/html') {
-  text = text.replace(/<(style|script)[\s\S]*?(?:<\/\1>|$)/gi,' ').replace(/<[^>]*>?/g,' ')
-   .replace(/&(nbsp|amp|lt|gt|quot|apos|#39);/gi,(_,name)=>htmlEntities[name.toLowerCase()]);
+  text = decodeEntities(text.replace(/<(style|script)[\s\S]*?(?:<\/\1>|$)/gi,' ').replace(/<!--[\s\S]*?(?:-->|$)/g,' ').replace(/<[^>]*>?/g,' '));
  }
  return text.replace(/\s+/g,' ').trim();
 }
@@ -421,15 +435,15 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
   const chosen=plain.length?plain:parts.filter(part=>part.type==='text/html');
   const pieces=[];
   let bytes=0, truncated=chosen.length>40;
-  for (const {part,type} of chosen.slice(0,40)) {
+  for (const {part,type,charset} of chosen.slice(0,40)) {
    if (bytes>=maxBytes) {truncated=true;break;}
    const result=await readPart(imap,uid,part,maxBytes-bytes);
    if (!result) continue;
    bytes+=result.raw.length;
    truncated||=result.truncated;
-   let text=result.raw.toString('utf8');
+   let text=decodeText(result.raw,charset,{preferred:'utf8'});
    if (type==='text/html') {
-    const mime='Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n'+result.raw.toString('base64');
+    const mime='Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n'+Buffer.from(text).toString('base64');
     text=(await parser(mime,{skipHtmlToText:false,skipImageLinks:true}).catch(()=>null))?.text||'';
    }
    if (text.trim()) pieces.push(text.replace(/\s+$/,''));
@@ -637,14 +651,14 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
     throw new TypeError('Invalid mailbox search.');
    }
    const scope=searchScope(input?.scope);
-   const {filter,attachments:attachmentTerms}=searchCriteria(query,scope);
+   const {filter,attachments:attachmentTerms,excluded:excludedAttachments}=searchCriteria(query,scope);
    const keywords=anyTerm?query.split(' ').filter(Boolean):[];
    const criteria=keywords.length>1?{or:keywords.map(text=>({text}))}:filter;
    return readConnection(async imap=>{
     const folders=(await imap.list()).filter(entry=>isMailFolder(entry)&&(!exportPath||entry.path===exportPath)&&(!scope.folder||folderName(entry)===scope.folder));
     if(exportPath&&!folders.length) return {resetRequired:true};
     const cursors=positions?new Map(positions.map(cursor=>[cursor.path,cursor])):null;
-    const mail=[],next=[];
+    const mail=[],next=[],spans=[];
     for (const entry of folders) {
      const cursor=cursors?.get(entry.path);
      if (cursors&&!cursor) continue;
@@ -656,6 +670,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
       if (!Number.isSafeInteger(before)||before<1) throw new Error('IONOS search is missing a UID checkpoint.');
       if (before===1) continue;
       const low=windowSize?Math.max(1,before-windowSize):1;
+      spans.push({path:entry.path,span:before-low});
       const matches=await imap.search({...criteria,uid:low+':'+(before-1),deleted:false},{uid:true});
       if (matches===false) throw new Error('IONOS search did not complete.');
       const uids=matches.filter(uid=>uid>=low&&uid<before).sort((a,b)=>b-a);
@@ -681,6 +696,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
        if (row.flags?.has('\\Deleted')) continue;
        const item=messageMetadata(row,entry.path,generation);
        if (!attachmentTerms.every(term=>item.attachments.some(file=>file.name.toLowerCase().includes(term)))) continue;
+       if (excludedAttachments.some(term=>item.attachments.some(file=>file.name.toLowerCase().includes(term)))) continue;
        const category=classify(item.subject,'',item.from);
        const references=[item.inReplyTo].filter(Boolean);
        mail.push({
@@ -696,7 +712,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
       }
      } finally {lock.release();}
     }
-    return {mail:mail.sort(exportPath?(a,b)=>Number(b.id.split(':').at(-1))-Number(a.id.split(':').at(-1)):(a,b)=>b.date.localeCompare(a.date)),next};
+    return {mail:mail.sort(exportPath?(a,b)=>Number(b.id.split(':').at(-1))-Number(a.id.split(':').at(-1)):(a,b)=>b.date.localeCompare(a.date)),next,spans};
    },windowSize?{connectionTimeout:5000,greetingTimeout:5000,socketTimeout:6500}:undefined);
   },
   async searchMailboxPage(input) {
@@ -720,14 +736,15 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
    }
    const batch=queue.slice(0,3);
    const remaining=queue.slice(3);
-   const mail=[],failed=[];
+   const mail=[],failed=[],spans=[];
    const results=await Promise.allSettled(batch.map(cursor=>mailbox.mailSearch({
     query,scope:input.scope,positions:cursor.before===null?undefined:[cursor],
-   },40,false,cursor.path,4096)));
+   },40,false,cursor.path,SEARCH_WINDOW)));
    for (const [index,result] of results.entries()) {
     const cursor=batch[index];
     if (result.status==='fulfilled'&&!result.value.resetRequired) {
      mail.push(...result.value.mail);
+     spans.push(...(result.value.spans||[]));
      remaining.push(...result.value.next);
     } else {
      if (result.status==='rejected'&&(result.reason?.authenticationFailed||result.reason?.code==='EAUTH'||
@@ -737,7 +754,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
      failed.push(cursor.path);
     }
    }
-   return {mail:mail.sort((a,b)=>b.date.localeCompare(a.date)),next:remaining,failed,deferred:queue.length>batch.length};
+   return {mail:mail.sort((a,b)=>b.date.localeCompare(a.date)),next:remaining,failed,spans,deferred:queue.length>batch.length};
   },
   // Incremental index sync for Ask AI and MCP. Read-only. Returns new rows (newest first on the first run),
   // a backfill page below the oldest indexed UID, and current flags for the most recent indexed UIDs.
@@ -909,18 +926,18 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
      const parts = textParts(message.bodyStructure).sort((a,b)=>Number(a.type==='text/html')-Number(b.type==='text/html'));
      let body='', html='', truncated=false;
      const images=Object.create(null);
-     for (const {part,type} of parts.slice(0,4)) {
+     for (const {part,type,charset} of parts.slice(0,4)) {
       if ((type==='text/plain' && body.trim()) || (type==='text/html' && (html||(!includeHtml&&body.trim())))) continue;
       const result=await readPart(imap,uid,part,detailLimit);
       if (!result) continue;
-      const text=result.raw.toString('utf8');
+      const text=decodeText(result.raw,charset,{preferred:'utf8'});
       if (type==='text/plain') {
        body=text;
        truncated=result.truncated;
        continue;
       }
       if (!body.trim()) {
-       const mime = 'Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n'+result.raw.toString('base64');
+       const mime = 'Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n'+Buffer.from(text).toString('base64');
        const parsed = await parser(mime,{skipHtmlToText:false,skipImageLinks:true});
        body=parsed.text||'';
        truncated=result.truncated;

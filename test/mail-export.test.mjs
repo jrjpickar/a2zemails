@@ -145,3 +145,20 @@ test('cached search applies the selected field alongside quoted filters and read
  assert.equal(searchMail(row,'"Medical Plaza"','subject'),false);
  assert.equal(searchMail(row,'attachment:"pdf Scope"'),false);
 });
+
+test('to: search also matches Cc and Bcc recipients on IONOS',async ()=>{
+ const criteria=[];
+ class Imap {
+  async connect(){}
+  async list(){return [{path:'Sent',flags:new Set()}];}
+  async getMailboxLock(){this.mailbox={uidNext:5,uidValidity:1n};return {release(){}};}
+  async search(query){criteria.push(query);return [];}
+  async fetchAll(){return [];}
+  close(){}
+ }
+ const mailbox=createIonosMailbox(ionosConfig({A2Z_MODE:'live',A2Z_ENABLE_LIVE:'true',IONOS_EMAIL:'demo@example.test',IONOS_PASSWORD:'fixture'}),
+  {Imap,transport:()=>({})});
+ await mailbox.searchMailboxPage({query:'to:owner@example.test'});
+ const text=JSON.stringify(criteria[0]);
+ assert.ok(text.includes('"to":"owner@example.test"')&&text.includes('"cc":"owner@example.test"')&&text.includes('"bcc":"owner@example.test"'));
+});

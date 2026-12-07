@@ -700,19 +700,29 @@ test('mail feed paginates oldest/newest by stable UID and rejects stale folder g
  assert.equal(reads,4);
 });
 
-test('large file links sign upload parts for 1 GB and send a time-limited private link', async () => {
- const {largeFileLinks,LARGE_FILE_LIMIT}=await import('../server/large-file-links.mjs');
+test('large file uploads support 75 GB with lazy part signing, server-side part listing and a private link', async () => {
+ const {largeFileLinks,LARGE_FILE_LIMIT,PART_BYTES}=await import('../server/large-file-links.mjs');
  const draftId='0d8bac5c-d3f4-4fa5-ad0b-e967daee3afd';
- const file={id:'12345678-1234-4321-8999-123456789012',name:'project set.pdf',size:LARGE_FILE_LIMIT};
+ const size=75*1024*1024*1024+12345;
+ const parts=Math.ceil(size/PART_BYTES);
+ const file={id:'12345678-1234-4321-8999-123456789012',name:'project set.pdf',size};
  const events=[];
+ const held=new Map();
  const storage=largeFileLinks({
   R2_ACCOUNT_ID:'a'.repeat(32),ATTACHMENT_STORAGE_BUCKET:'private-files',
   R2_ACCESS_KEY_ID:'fixture key',R2_SECRET_ACCESS_KEY:'fixture secret',
  },'fixture@example.com',{
   client:{async send(command){
    events.push(command);
-   if (command.constructor.name==='CreateMultipartUploadCommand') return {UploadId:'fixture-upload'};
-   if (command.constructor.name==='HeadObjectCommand') return {ContentLength:file.size};
+   const name=command.constructor.name;
+   if (name==='CreateMultipartUploadCommand') return {UploadId:'fixture-upload'};
+   if (name==='HeadObjectCommand') return {ContentLength:size};
+   if (name==='ListPartsCommand') {
+    const from=command.input.PartNumberMarker||0;
+    const page=[...held.values()].filter(part=>part.PartNumber>from).slice(0,command.input.MaxParts);
+    const more=[...held.values()].filter(part=>part.PartNumber>from).length>page.length;
+    return {Parts:page,IsTruncated:more,NextPartNumberMarker:page.at(-1)?.PartNumber};
+   }
    return {};
   }},
   async sign(client,command,options){
@@ -720,17 +730,60 @@ test('large file links sign upload parts for 1 GB and send a time-limited privat
    return 'https://r2.example/'+(command.input.PartNumber||'download')+'?expires='+options.expiresIn;
   }
  });
- const {urls,partBytes,uploadId}=await storage.begin({draftId,file});
- assert.equal(urls.length,64);
- assert.equal(partBytes*urls.length,LARGE_FILE_LIMIT);
- assert.equal(uploadId,'fixture-upload');
- assert.ok(urls[0].endsWith('?expires=7200'));
- await storage.complete({draftId,file,uploadId,etags:urls.map(()=>'"'+ 'a'.repeat(32)+'"')});
+ assert.ok(parts<10000&&LARGE_FILE_LIMIT>=200*1024*1024*1024);
+ const started=await storage.begin({draftId,file});
+ assert.deepEqual(started,{uploadId:'fixture-upload',partBytes:PART_BYTES,partCount:parts});
+ assert.equal('urls' in started,false);
+ const {urls}=await storage.sign({draftId,file,uploadId:'fixture-upload',parts:[1,2,parts]});
+ assert.deepEqual(urls.map(url=>url.split('?')[0].split('/').pop()),['1','2',String(parts)]);
+ assert.ok(urls[0].endsWith('?expires=3600'));
+ await assert.rejects(storage.sign({draftId,file,uploadId:'fixture-upload',parts:[parts+1]}),/Invalid upload parts/);
+ await assert.rejects(storage.sign({draftId,file,uploadId:'fixture-upload',parts:Array.from({length:65},(_,i)=>i+1)}),/Invalid upload parts/);
+ for (let number=1;number<=parts-1;number++) held.set(number,{PartNumber:number,Size:PART_BYTES,ETag:'"'+'a'.repeat(32)+'"'});
+ const resumed=await storage.parts({draftId,file,uploadId:'fixture-upload'});
+ assert.equal(resumed.parts.length,parts-1);
+ await assert.rejects(storage.complete({draftId,file,uploadId:'fixture-upload'}),/incomplete/);
+ held.set(parts,{PartNumber:parts,Size:size-PART_BYTES*(parts-1),ETag:'"'+'b'.repeat(32)+'"'});
+ await storage.complete({draftId,file,uploadId:'fixture-upload'});
  const completion=events.find(command=>command.constructor.name==='CompleteMultipartUploadCommand');
- assert.equal(completion.input.MultipartUpload.Parts.at(-1).PartNumber,64);
+ assert.equal(completion.input.MultipartUpload.Parts.length,parts);
+ assert.equal(completion.input.MultipartUpload.Parts.at(-1).PartNumber,parts);
  const links=await storage.links(draftId,[file]);
  assert.deepEqual(links,[{name:file.name,url:'https://r2.example/download?expires=604800'}]);
- await assert.rejects(storage.begin({draftId,file:{...file,size:LARGE_FILE_LIMIT+1}}),/up to 1 GB/);
+ await assert.rejects(storage.begin({draftId,file:{...file,size:LARGE_FILE_LIMIT+1}}),/up to 200 GB/);
+});
+
+test('a 100 GB file starts, resumes and completes within the R2 part limit', async () => {
+ const {largeFileLinks,PART_BYTES}=await import('../server/large-file-links.mjs');
+ const draftId='0d8bac5c-d3f4-4fa5-ad0b-e967daee3afd';
+ const size=100*1024*1024*1024;
+ const parts=Math.ceil(size/PART_BYTES);
+ const file={id:'12345678-1234-4321-8999-123456789012',name:'huge plans.zip',size};
+ const held=Array.from({length:parts},(_,index)=>({PartNumber:index+1,Size:PART_BYTES,ETag:'"'+'c'.repeat(32)+'"'}));
+ let completed;
+ const storage=largeFileLinks({
+  R2_ACCOUNT_ID:'a'.repeat(32),ATTACHMENT_STORAGE_BUCKET:'private-files',R2_ACCESS_KEY_ID:'k',R2_SECRET_ACCESS_KEY:'s',
+ },'fixture@example.com',{
+  client:{async send(command){
+   const name=command.constructor.name;
+   if (name==='CreateMultipartUploadCommand') return {UploadId:'big'};
+   if (name==='ListPartsCommand') {
+    const from=command.input.PartNumberMarker||0;
+    const rest=held.filter(part=>part.PartNumber>from);
+    const page=rest.slice(0,command.input.MaxParts);
+    return {Parts:page,IsTruncated:rest.length>page.length,NextPartNumberMarker:page.at(-1)?.PartNumber};
+   }
+   if (name==='CompleteMultipartUploadCommand') completed=command.input.MultipartUpload.Parts;
+   if (name==='HeadObjectCommand') return {ContentLength:size};
+   return {};
+  }},
+  async sign(){return 'https://r2.example/part';},
+ });
+ assert.ok(parts>1000&&parts<10000);
+ assert.equal((await storage.begin({draftId,file})).partCount,parts);
+ assert.equal((await storage.parts({draftId,file,uploadId:'big'})).parts.length,parts);
+ await storage.complete({draftId,file,uploadId:'big'});
+ assert.equal(completed.length,parts);
 });
 
 test('outbound MIME preserves Unicode, readable line breaks and a binary attachment', async () => {

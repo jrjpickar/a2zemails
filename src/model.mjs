@@ -1,4 +1,4 @@
-import {searchTerms} from './mail-search-scope.mjs';
+import {fold,searchTerms,splitNegation} from './mail-search-scope.mjs';
 export const projects = [
  {id:'P-241', name:'Harbor Point Redevelopment', gc:'Summit Builders', aliases:['Harbor Point','1400 Harbor Blvd','EST-241']},
  {id:'P-252', name:'Westfield Medical Plaza', gc:'Pacific Coast GC', aliases:['Westfield','875 Westfield Ave','EST-252']},
@@ -67,20 +67,28 @@ const rows=[
  ['Caleb Reed','Summit Builders','Purchase Order PO-479 — Harbor Point','2026-11-13T12:45:00','Attached is the purchase order for the preliminary site work.',['PO 479.pdf']]
 ];
 export const seed=rows.map(([name,company,subject,date,body,files,due],i)=>({id:'mail-'+i,thread:'thread-'+i,name,company,subject,date,body,files,due,from:name.toLowerCase().replaceAll(' ','.')+'@'+company.toLowerCase().replace(/[^a-z]/g,'')+'.example',to:'operations@a2z.example',cc:'',category:classify(subject,body),project:matchProject(subject+' '+body),folder:'Inbox',unread:i<5 || i===6,star:i===0 || i===4,headers:{messageId:'<demo-'+i+'@a2z.example>',references:[]}}));
+export function projectMatches(project,value) {
+ const needle=fold(value);
+ return Boolean(needle)&&[project.id,project.name,project.gc,...project.aliases].some(item=>fold(item).includes(needle));
+}
 export function searchMail(row, q, field='text') {
+ const assigned=projects.find(p=>p.id===row.project);
  const values={
-  from:row.from+' '+row.name,to:row.to+' '+(row.cc||''),subject:row.subject,
-  project:projects.find(p=>p.id===row.project)?.name||'',date:row.date,body:row.body,
+  from:row.from+' '+row.name,to:row.to+' '+(row.cc||'')+' '+(row.bcc||''),subject:row.subject,
+  project:assigned?[assigned.id,assigned.name,...assigned.aliases].join(' '):'',date:row.date,body:row.body,
  };
- const all=[...Object.values(values),...row.files,row.company,row.category,row.project].join(' ').toLowerCase();
- return searchTerms(q).every(term=>{
+ const all=fold([...Object.values(values),...row.files,row.company,row.category,row.project].join(' '));
+ return searchTerms(q).every(raw=>{
+  const {negated,term}=splitNegation(raw);
   const match=term.match(/^(from|to|subject|project|date|attachment|is):(.*)$/i);
   const key=match?.[1].toLowerCase()||field;
-  const value=(match?.[2]??term).replaceAll('"','').trim().toLowerCase();
+  const value=fold((match?.[2]??term).replaceAll('"','').trim());
   if (!value) return true;
-  if (key==='is') return value==='starred'?Boolean(row.star):value==='unread'?Boolean(row.unread):value==='read'?!row.unread:true;
-  if (key==='attachment') return row.files.some(file=>file.toLowerCase().includes(value));
-  return (values[key]?.toLowerCase()??all).includes(value);
+  let hit;
+  if (key==='is') hit=value==='starred'?Boolean(row.star):value==='unread'?Boolean(row.unread):value==='read'?!row.unread:true;
+  else if (key==='attachment') hit=row.files.some(file=>fold(file).includes(value));
+  else hit=(values[key]!==undefined?fold(values[key]):all).includes(value);
+  return negated?!hit:hit;
  });
 }
 export function initialState(){return {mail:seed,rules:{},drafts:[]}}

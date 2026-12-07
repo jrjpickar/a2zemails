@@ -6,7 +6,8 @@ import {createHash} from 'node:crypto';
 // Queries run on this index in code; the AI never receives the whole mailbox.
 
 const skipFolders = new Set(['Trash','Spam','Drafts','A2Z Delivery Reports']);
-const maxRows = 4000;
+// Newest 15,000 messages per folder. Older mail is still reachable through the live IMAP search.
+const maxRows = 15000;
 const staleMs = 5*60*1000;
 const memoryMs = 60*1000;
 const hash = value => createHash('sha256').update(String(value).toLowerCase()).digest('hex').slice(0,32);
