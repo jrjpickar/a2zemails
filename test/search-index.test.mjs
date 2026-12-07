@@ -133,9 +133,9 @@ test('hosted mail-index-search action answers from the index and validates input
 
 test('large files use Backblaze B2 through its S3 endpoint, and R2 still works as a fallback',async ()=>{
  const {largeFilesEnabled,storageConfig,largeFileLinks}=await import('../server/large-file-links.mjs');
- const b2={B2_KEY_ID:'0041234567890ab0000000001',B2_APPLICATION_KEY:'fixture-secret',B2_BUCKET:'a2z-large-files',B2_ENDPOINT:'https://s3.us-west-004.backblazeb2.com'};
+ const b2={B2_KEY_ID:'0041234567890ab0000000001',B2_APPLICATION_KEY:'fixture-secret',B2_BUCKET:'email-filesA2Z',B2_ENDPOINT:'https://s3.us-west-004.backblazeb2.com'};
  const config=storageConfig(b2);
- assert.deepEqual([config.provider,config.region,config.endpoint,config.bucket],['b2','us-west-004','https://s3.us-west-004.backblazeb2.com','a2z-large-files']);
+ assert.deepEqual([config.provider,config.region,config.endpoint,config.bucket],['b2','us-west-004','https://s3.us-west-004.backblazeb2.com','email-filesA2Z']);
  assert.equal(largeFilesEnabled(b2),true);
  assert.equal(largeFilesEnabled({...b2,B2_ENDPOINT:'http://s3.us-west-004.backblazeb2.com'}),false);
  assert.equal(largeFilesEnabled({...b2,B2_ENDPOINT:'https://evil.example.com'}),false);
@@ -144,14 +144,15 @@ test('large files use Backblaze B2 through its S3 endpoint, and R2 still works a
  assert.equal(largeFilesEnabled({}),false);
  assert.equal(storageConfig({R2_ACCOUNT_ID:'a'.repeat(32),ATTACHMENT_STORAGE_BUCKET:'b',R2_ACCESS_KEY_ID:'k',R2_SECRET_ACCESS_KEY:'s'}).provider,'r2');
  // Half-set B2 variables never fall back to R2 silently.
- assert.equal(largeFilesEnabled({B2_BUCKET:'a2z-large-files',R2_ACCOUNT_ID:'a'.repeat(32),ATTACHMENT_STORAGE_BUCKET:'b',R2_ACCESS_KEY_ID:'k',R2_SECRET_ACCESS_KEY:'s'}),false);
+ assert.equal(largeFilesEnabled({B2_BUCKET:'email-filesA2Z',R2_ACCOUNT_ID:'a'.repeat(32),ATTACHMENT_STORAGE_BUCKET:'b',R2_ACCESS_KEY_ID:'k',R2_SECRET_ACCESS_KEY:'s'}),false);
  const storage=largeFileLinks(b2,'fixture@example.com');
  const draftId='0d8bac5c-d3f4-4fa5-ad0b-e967daee3afd';
  const file={id:'12345678-1234-4321-8999-123456789012',name:'plans.zip',size:5*1024*1024*1024};
  // Presigning is local, so this proves the URL targets the B2 bucket host and the right part.
  const {urls}=await storage.sign({draftId,file,uploadId:'u1',parts:[3]});
  const url=new URL(urls[0]);
- assert.equal(url.hostname,'a2z-large-files.s3.us-west-004.backblazeb2.com');
+ assert.equal(url.hostname,'s3.us-west-004.backblazeb2.com');
+ assert.equal(url.pathname.split('/')[1],'email-filesA2Z');
  assert.equal(url.searchParams.get('partNumber'),'3');
  assert.equal(url.searchParams.get('uploadId'),'u1');
  assert.equal(url.searchParams.get('X-Amz-Expires'),'3600');

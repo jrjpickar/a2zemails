@@ -60,6 +60,9 @@ export function largeFileLinks(env,email,dependencies={}) {
  const Bucket=storage.bucket;
  const client=dependencies.client||new S3Client({
   region:storage.region,endpoint:storage.endpoint,credentials:storage.credentials,
+  // Path-style URLs keep the bucket name out of the hostname, which browsers lowercase. A mixed-case B2 bucket
+  // name would otherwise break the signed upload URL.
+  ...(storage.provider==='b2'?{forcePathStyle:true}:{}),
   requestChecksumCalculation:'WHEN_REQUIRED',responseChecksumValidation:'WHEN_REQUIRED',
  });
  const sign=dependencies.sign||getSignedUrl;
