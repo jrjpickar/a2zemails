@@ -6,7 +6,18 @@ type StoredPart={number:number;size:number};
 export const LARGE_UPLOAD_LIMIT=200*1024*1024*1024;
 const CONCURRENCY=4;
 const ATTEMPTS=6;
-const SIGN_AHEAD=16;
+// Signing is a Netlify function call, so sign many parts per call and reuse a URL on retry.
+const SIGN_AHEAD=32;
+// Network failures that happen at once with nothing sent mean the browser was blocked (CORS or security
+// policy). Retrying cannot fix that, so stop early instead of spending function calls.
+const BLOCKED_LIMIT=4;
+const BLOCKED_WITHIN_MS=5000;
+const BLOCKED_MESSAGE='The browser could not reach the storage bucket. Check the bucket CORS rules (allow PUT from this site, expose the ETag header) and the site security policy.';
+
+class PartError extends Error {
+ status:number;sent:number;elapsed:number;
+ constructor(message:string,status=0,sent=0,elapsed=0) {super(message);this.status=status;this.sent=sent;this.elapsed=elapsed;}
+}
 const PART_TIMEOUT_MS=20*60*1000;
 
 const wait=(ms:number,signal:AbortSignal)=>new Promise<void>(resolve=>{
@@ -17,23 +28,25 @@ const wait=(ms:number,signal:AbortSignal)=>new Promise<void>(resolve=>{
 
 function putPart(url:string,part:Blob,progress:(bytes:number)=>void,signal:AbortSignal):Promise<string> {
  return new Promise((resolve,reject)=>{
-  if (signal.aborted) {reject(new Error('Upload canceled.'));return;}
+  if (signal.aborted) {reject(new PartError('Upload canceled.'));return;}
   const request=new XMLHttpRequest();
+  const started=Date.now();
+  let sent=0;
   const cancel=()=>request.abort();
   const done=()=>signal.removeEventListener('abort',cancel);
   request.open('PUT',url);
   request.timeout=PART_TIMEOUT_MS;
-  request.upload.onprogress=event=>progress(event.loaded);
+  request.upload.onprogress=event=>{sent=event.loaded;progress(event.loaded);};
   request.onload=()=>{
    done();
    const tag=request.getResponseHeader('ETag');
    if (request.status>=200&&request.status<300&&tag) resolve(tag);
-   else reject(new Error('Storage did not accept the upload part (HTTP '+request.status+'). Check the bucket CORS settings.'));
+   else reject(new PartError('Storage did not accept the upload part (HTTP '+request.status+'). Check the bucket CORS settings.',request.status,sent,Date.now()-started));
   };
   request.onerror=request.ontimeout=()=>{
-   done();reject(new Error('Connection interrupted while uploading a file part.'));
+   done();reject(new PartError('Connection interrupted while uploading a file part.',0,sent,Date.now()-started));
   };
-  request.onabort=()=>{done();reject(new Error('Upload canceled.'));};
+  request.onabort=()=>{done();reject(new PartError('Upload canceled.'));};
   signal.addEventListener('abort',cancel,{once:true});
   request.send(part);
  });
@@ -105,12 +118,18 @@ export async function uploadLargeFile(
   return signed.get(number) as Promise<string>;
  };
 
+ let blocked=0;
+ let fatal:Error|null=null;
  async function uploadPart(number:number) {
   const offset=(number-1)*partBytes;
   const blob=file.slice(offset,offset+sizeOf(number));
+  let refresh=false;
   for (let attempt=0;;attempt++) {
+   if (fatal) throw fatal;
    try {
-    const url=await urlFor(number,attempt>0);
+    // A URL stays valid for an hour. Ask for a new one only when storage says this one is bad.
+    const url=await urlFor(number,refresh);
+    refresh=false;
     await putPart(url,blob,loaded=>{inFlight.set(number,loaded);report();},signal);
     inFlight.delete(number);
     finished+=sizeOf(number);
@@ -118,7 +137,14 @@ export async function uploadLargeFile(
     return;
    } catch (error) {
     inFlight.delete(number);
-    if (signal.aborted||attempt+1>=ATTEMPTS) throw error;
+    if (signal.aborted||fatal) throw fatal||error;
+    const failure=error instanceof PartError?error:null;
+    if (failure&&failure.status===0&&failure.sent===0&&failure.elapsed<BLOCKED_WITHIN_MS&&++blocked>=BLOCKED_LIMIT) {
+     fatal=new Error(BLOCKED_MESSAGE);
+     throw fatal;
+    }
+    if (attempt+1>=ATTEMPTS) throw error;
+    refresh=failure?[400,401,403].includes(failure.status):false;
     await wait(Math.min(30000,1000*2**attempt),signal);
    }
   }

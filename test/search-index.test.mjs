@@ -167,3 +167,11 @@ test('large file storage failures give a specific, credential-free hint',async (
  assert.match(largeStorageFailure(Object.assign(new Error('x'),{name:'Error',code:'ENOTFOUND'})).message,/B2_ENDPOINT/);
  assert.match(largeStorageFailure(new Error('x')).message,/Check the storage settings/);
 });
+
+test('site security policy lets the browser upload parts to Backblaze B2',async ()=>{
+ const {readFile}=await import('node:fs/promises');
+ const toml=await readFile(new URL('../netlify.toml',import.meta.url),'utf8');
+ const connect=toml.match(/connect-src([^;]*);/)?.[1]||'';
+ assert.match(connect,/https:\/\/\*\.backblazeb2\.com/);
+ assert.match(connect,/'self'/);
+});

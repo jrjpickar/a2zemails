@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const PART=4;
-function install({failFirstPut=new Set()}={}) {
+function install({failFirstPut=new Set(),forbidFirst=new Set()}={}) {
  const puts=[];
  const storage=new Map();
  globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
@@ -17,6 +17,7 @@ function install({failFirstPut=new Set()}={}) {
    puts.push({part,size:blob.size});
    queueMicrotask(()=>{
     if (failFirstPut.has(part)) {failFirstPut.delete(part);this.onerror();return;}
+    if (forbidFirst.has(part)) {forbidFirst.delete(part);this.status=403;this.onload();return;}
     this.upload.onprogress?.({loaded:blob.size});
     this.status=200;this.onload();
    });
@@ -49,6 +50,8 @@ test('large upload sends every part, retries a dropped part and reports 100%', a
  assert.equal(percents.at(-1),100);
  assert.equal(calls.at(-1),'large-finish');
  assert.equal(env.storage.size,0);
+ // A dropped connection reuses the signed URL: one signing call covers all six parts and the retry.
+ assert.equal(calls.filter(call=>call==='large-sign').length,1);
 });
 
 test('large upload resumes and skips parts storage already holds', async () => {
@@ -84,4 +87,31 @@ test('large upload keeps its resume record after a failure and aborts on cancel'
  await assert.rejects(uploadLargeFile('draft',file,api(new Map(),calls),()=>{},controller.signal),/canceled/);
  assert.ok(calls.includes('large-abort'));
  assert.equal(env.storage.size,0);
+});
+
+test('an expired or rejected URL is signed again, but only for that part',async ()=>{
+ const {uploadLargeFile}=await import('../src/large-upload.ts');
+ const env=install({forbidFirst:new Set([2])});
+ const calls=[];
+ await uploadLargeFile('draft',makeFile(PART*3),api(new Map(),calls),()=>{},new AbortController().signal);
+ assert.equal(env.puts.filter(put=>put.part===2).length,2);
+ assert.equal(calls.filter(call=>call==='large-sign').length,2);
+});
+
+test('uploads that are blocked at once stop early with a CORS hint instead of retrying for minutes',async ()=>{
+ const {uploadLargeFile}=await import('../src/large-upload.ts');
+ const env=install();
+ globalThis.XMLHttpRequest.prototype.send=function(blob){
+  env.puts.push({part:Number(this.url.split('/').pop()),size:blob.size});
+  queueMicrotask(()=>this.onerror());
+ };
+ const calls=[];
+ const timers=globalThis.setTimeout;
+ globalThis.setTimeout=(fn)=>timers(fn,0);
+ try {
+  await assert.rejects(uploadLargeFile('draft',makeFile(PART*10),api(new Map(),calls),()=>{},new AbortController().signal),/CORS rules.*resume where it stopped/s);
+ } finally {globalThis.setTimeout=timers;}
+ assert.ok(env.puts.length<=6,'stopped after '+env.puts.length+' attempts');
+ assert.ok(calls.filter(call=>call==='large-sign').length<=2);
+ assert.equal(env.storage.size,1);
 });
