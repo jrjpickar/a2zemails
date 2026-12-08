@@ -2,7 +2,7 @@ import {keywordCategory} from '../../src/model.mjs';
 import {sealBidScan} from '../../server/bid-scan-session.mjs';
 import {bidImportSettings,bidPreview,bookManualLead,findLeadDuplicates,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
 import {dayInCalifornia,readBidReport,readBidScanActivity} from '../../server/bid-leads.mjs';
-import {contactsConfig,searchContacts,mailboxTemperatures,temperatureConfig} from '../../server/ghl-contacts.mjs';
+import {contactsConfig,searchContacts,searchLeadContacts,mailboxTemperatures,temperatureConfig} from '../../server/ghl-contacts.mjs';
 import {aiConfig,aiEnabled,aiModels,aiReplies,aiWrite} from '../../server/ask-ai.mjs';
 import {adminConsole,healthChecks} from '../../server/admin-console.mjs';
 import {aiLabelStore,pacificTime,sortHours} from '../../server/ai-sort.mjs';
@@ -445,6 +445,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
    if (action==='contacts' && request.method==='POST') {
     if (!contacts || (session?.highLevel && session.highLevel.activeLocation!==contacts.locationId)) return reply({contacts:[]});
     const input=await readInput(request,2048);
+    if (input?.purpose==='lead') return reply({contacts:await searchLeadContacts(temperature||contacts,input.query,fetcher)});
     return reply({contacts:await lookupContacts(contacts,input?.query)});
    }
    if (['large-start','large-sign','large-parts','large-finish','large-abort','large-download'].includes(action)&&request.method==='POST') {

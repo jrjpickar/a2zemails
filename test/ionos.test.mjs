@@ -907,3 +907,16 @@ test('plain-text CID references load their matching MIME images without download
  assert.deepEqual(await mailbox.body('INBOX:22:4',{includeImages:false}),{body,truncated:false});
  assert.deepEqual(calls,['1']);
 });
+
+test('lead contact search includes phone-only contacts and scopes results to the mailbox location', async () => {
+ const {searchLeadContacts}=await import('../server/ghl-contacts.mjs');
+ const matches=await searchLeadContacts({token:'fixture',locationId:'desk',fieldId:'temp'},' West ',async(url,options)=>{
+  assert.deepEqual(JSON.parse(options.body),{locationId:'desk',query:'West',page:1,pageLimit:10});
+  return Response.json({contacts:[
+   {id:'one',companyName:'West',phone:'(555) 222-3333',city:'Davis',customFields:[{id:'temp',value:'Warm'}]},
+   {id:'other',companyName:'West',locationId:'another'},
+  ]});
+ });
+ assert.deepEqual(matches,[{id:'one',firstName:'',lastName:'',name:'West',companyName:'West',phone:'+15552223333',
+  address:'Davis',email:'',temperature:'Warm'}]);
+});
