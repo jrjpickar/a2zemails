@@ -1,8 +1,10 @@
-import {useEffect,useRef,useState,type FormEvent,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react';
+import {useId,useEffect,useRef,useState,type FormEvent,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react';
 
 export type LeadFields=Record<string,string>;
 export type DeskMatch={id:string;source?:string;name:string;projectName?:string;address:string;company:string;contact?:string;stage?:string;status:string;reason:string};
 export type DuplicateQuery={address:string;companyName:string;projectName:string};
+type LeadContact={id:string;name:string;firstName:string;lastName:string;email:string;phone:string;companyName:string;address:string;temperature:string};
+type Lookup=(query:string,signal:AbortSignal)=>Promise<LeadContact[]>;
 type Field={key:string;label:string;type?:string;required?:boolean;options?:string[]};
 const fields:Field[]=[
  {key:'projectName',label:'Project name'},
@@ -23,7 +25,7 @@ type Check={state:'idle'|'checking'|'done'|'error';matches:DeskMatch[];checked:n
 
 // Create New Lead: the email pre-fills what it can; the user fixes the rest and submits once.
 // Non-modal and draggable so the email behind it stays readable and copyable.
-export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates}:{initial:LeadFields;
+export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupContacts}:{initial:LeadFields;lookupContacts?:Lookup;
  onSubmit:(lead:LeadFields)=>Promise<void>;onClose:()=>void;
  findDuplicates:(query:DuplicateQuery,signal:AbortSignal)=>Promise<{matches?:DeskMatch[];checked?:number}>}) {
  const dialog=useRef<HTMLDialogElement>(null);
@@ -122,6 +124,10 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates}:{initial
    <p role="status">Lead sent to the Estimating Desk. It can take a minute to appear.</p>
    <div className="qualified-bid-pages"><button type="button" className="send bid-action bid-action-primary" onClick={()=>dialog.current?.close()}>Close</button></div>
   </div>:<form className="new-lead-body" onSubmit={e=>void submit(e)}>
+   {lookupContacts&&<ContactLookup lookup={lookupContacts} onPick={contact=>setValues(current=>({...current,
+    firstName:contact.firstName||(!contact.lastName?contact.name:''),lastName:contact.lastName,
+    companyName:contact.companyName,email:contact.email,phone:contact.phone,temperature:fieldOption(contact.temperature),
+   }))}/>}
    <DuplicateList check={check} onRetry={()=>setRetry(value=>value+1)}/>
    <div className="new-lead-grid">
     {fields.map(field=><label key={field.key}><span>{field.label}{field.required&&' *'}</span>
@@ -161,4 +167,56 @@ function DuplicateList({check,onRetry}:{check:Check;onRetry:()=>void}) {
 
 function fieldOption(value?:string) {
  return ['Cold','Warm','Hot','VIP'].find(option=>option.toLowerCase()===String(value||'').toLowerCase())||'';
+}
+
+function ContactLookup({lookup,onPick}:{lookup:Lookup;onPick:(contact:LeadContact)=>void}) {
+ const id=useId();
+ const [text,setText]=useState('');
+ const [open,setOpen]=useState(false);
+ const [active,setActive]=useState(0);
+ const [result,setResult]=useState<{query:string;contacts:LeadContact[];error?:boolean}|null>(null);
+ const query=text.trim();
+ const searching=open&&query.length>=2;
+ useEffect(()=>{
+  if (!searching) return;
+  const controller=new AbortController();
+  const timer=setTimeout(async()=>{
+   try {
+    const contacts=await lookup(query,controller.signal);
+    if (!controller.signal.aborted) setResult({query,contacts});
+   } catch {
+    if (!controller.signal.aborted) setResult({query,contacts:[],error:true});
+   }
+  },250);
+  return ()=>{clearTimeout(timer);controller.abort();};
+ },[lookup,searching,query]);
+ const current=searching&&result?.query===query?result:null;
+ const matches=current?.contacts||[];
+ function choose(contact:LeadContact) {
+  onPick(contact);setText('');setOpen(false);setResult(null);
+ }
+ return <div className="lead-contact-search">
+  <label htmlFor={id}>Find an existing contact</label>
+  <input id={id} role="combobox" autoComplete="off" aria-autocomplete="list" maxLength={80}
+   placeholder="Name, company, phone, or email" value={text} aria-expanded={!!matches.length}
+   aria-controls={id+'-options'} aria-activedescendant={matches[active]?id+'-'+active:undefined}
+   onFocus={()=>setOpen(true)} onBlur={()=>setOpen(false)}
+   onChange={e=>{setText(e.target.value);setOpen(true);setActive(0);if(e.target.value.trim()!==query)setResult(null);}}
+   onKeyDown={e=>{
+    if (e.nativeEvent.isComposing) return;
+    if (e.key==='Escape'&&searching) {e.preventDefault();e.stopPropagation();setOpen(false);}
+    if (e.key==='Enter') {e.preventDefault();if (matches[active]) choose(matches[active]);}
+    if (matches.length&&(e.key==='ArrowDown'||e.key==='ArrowUp')) {
+     e.preventDefault();setActive((active+matches.length+(e.key==='ArrowDown'?1:-1))%matches.length);
+    }
+   }}/>
+  <div role="listbox" aria-label="Matching contacts" id={id+'-options'} hidden={!matches.length}>
+   {matches.map((contact,index)=><button type="button" role="option" tabIndex={-1} key={contact.id}
+    id={id+'-'+index} aria-selected={active===index} onMouseDown={e=>e.preventDefault()} onClick={()=>choose(contact)}>
+    <strong>{contact.name}</strong> {[contact.companyName,contact.phone,contact.email,contact.address].filter(Boolean).join(' · ')}
+   </button>)}
+  </div>
+  {searching&&!matches.length&&<small role="status">{!current?'Searching contacts…':current.error?
+   'Contact search is unavailable. Enter the details below.':'No matching contacts. Enter the details below.'}</small>}
+ </div>;
 }
