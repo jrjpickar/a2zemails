@@ -1180,7 +1180,8 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   const project = projects.find(row => row.id === leadFor.project)?.name;
   return <NewLeadDialog key={leadFor.id} initial={deskLeadFields(leadFor, body, project) as LeadFields}
    onClose={()=>setLeadFor(undefined)}
-   onSubmit={async lead=>{await liveRequest('lead-create',lead);}}/>;
+   onSubmit={async lead=>{await liveRequest('lead-create',lead);}}
+   findDuplicates={(query,signal)=>liveRequest('lead-duplicates',query,signal)}/>;
  }
  function replyButtons(message:Message) {
   return ([[Reply,'Reply'],[ReplyAll,'Reply all'],[Forward,'Forward']] as const).map(([Icon,label])=>

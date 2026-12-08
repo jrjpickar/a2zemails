@@ -46,7 +46,8 @@ export function bidImportSettings(env) {
  try {
   const url=new URL('/.netlify/functions/inbox-lead-booking',env.ESTIMATING_DESK_URL);
   const secret=env.ESTIMATING_DESK_IMPORT_SECRET?.trim();
-  return url.protocol==='https:'&&!url.username&&!url.password&&secret?.length>=32?{url:url.href,secret}:null;
+  return url.protocol==='https:'&&!url.username&&!url.password&&secret?.length>=32?
+   {url:url.href,duplicatesUrl:new URL('/.netlify/functions/inbox-lead-duplicates',url).href,secret}:null;
  } catch {return null;}
 }
 
@@ -133,6 +134,11 @@ export async function bookQualifiedBid({email,id,message,env,store=bidReportStor
     photosLink:lead.photos_link||'',multipleGcs:Boolean(entry.multipleGcsBidding||records.some(item=>item.project===entry.project&&item.gc&&item.gc!==entry.gc)),
    }),
   });
+  if (result.status===409) {
+   // The Desk found this address and company already booked; nothing was written.
+   await store.delete(key);
+   return {status:409,error:'This address and company are already on the Estimating Desk.'};
+  }
   if ([400,401,403,404].includes(result.status)) {
    // The booking bridge performs these checks before dispatching any write.
    await store.delete(key);
@@ -177,6 +183,33 @@ export function manualLeadFields(input) {
  return {lead};
 }
 
+// Create New Lead: ask the Estimating Desk which of its opportunities (and
+// bookings not yet in GHL) may already cover this lead.
+export async function findLeadDuplicates({email,input,env,fetcher=fetch}) {
+ const settings=bidImportSettings(env);
+ const {desk}=bidLeadConfig(env);
+ if (!settings||!desk) return {status:503,error:'The Estimating Desk duplicate check is not configured.'};
+ const query={address:clean(input?.address,300),companyName:clean(input?.companyName,200),projectName:clean(input?.projectName,300)};
+ if (!query.address&&!query.projectName) return {status:200,matches:[],checked:0};
+ let result;
+ try {
+  result=await fetcher(settings.duplicatesUrl,{
+   method:'POST',headers:{Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'},
+   signal:AbortSignal.timeout(15000),body:JSON.stringify({requestedBy:email,locationId:desk.locationId,...query}),
+  });
+ } catch {return {status:502,error:'The Estimating Desk did not answer the duplicate check.'};}
+ if (result.status===403) return {status:403,error:'This mailbox user has no Estimating Desk access.'};
+ const data=await result.json().catch(()=>null);
+ // A failed check is never reported as "no duplicates".
+ if (!result.ok||!data||!Array.isArray(data.matches)) return {status:502,error:'The Estimating Desk could not be checked for duplicates.'};
+ return {status:200,matches:data.matches.slice(0,8).map(deskMatch),checked:Number(data.checked)||0};
+}
+
+const text=(value,max)=>typeof value==='string'?value.slice(0,max):'';
+const deskMatch=match=>({id:text(match?.id,100),source:text(match?.source,20),name:text(match?.name,300),projectName:text(match?.projectName,300),
+ address:text(match?.address,300),company:text(match?.company,200),contact:text(match?.contact,200),stage:text(match?.stage,100),
+ status:text(match?.status,20),reason:text(match?.reason,40)});
+
 export async function bookManualLead({email,input,env,store=bidReportStore(),fetcher=fetch}) {
  const settings=bidImportSettings(env);
  const {desk}=bidLeadConfig(env);
@@ -194,8 +227,18 @@ export async function bookManualLead({email,input,env,store=bidReportStore(),fet
    method:'POST',headers:{Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'},
    signal:AbortSignal.timeout(18000),
    body:JSON.stringify({requestedBy:email,id,locationId:desk.locationId,multipleGcs:false,
-    ...lead,planhubLink:lead.planhubLink||'',photosLink:lead.photosLink||''}),
+    ...lead,planhubLink:lead.planhubLink||'',photosLink:lead.photosLink||'',
+    // The Desk refuses a same address + company booking unless the user confirmed it.
+    ...(input?.allowDuplicate===true?{allowDuplicate:true}:{})}),
   });
+  if (result.status===409) {
+   // Nothing was booked: free the reservation so a confirmed retry can go through.
+   await store.delete(key);
+   const data=await result.json().catch(()=>({}));
+   const reason=['possible_duplicate','duplicate_check_failed'].includes(data?.reason)?data.reason:'possible_duplicate';
+   return {status:409,reason,error:typeof data?.error==='string'?data.error.slice(0,300):'This lead may already be on the Estimating Desk.',
+    matches:Array.isArray(data?.matches)?data.matches.slice(0,8).map(deskMatch):[]};
+  }
   if ([400,401,403,404].includes(result.status)) {
    await store.delete(key);
    return {status:result.status===403?403:502,error:result.status===403?'This mailbox user has no Estimating Desk access.':'Estimating Desk booking could not be authorized. Check its configuration.'};

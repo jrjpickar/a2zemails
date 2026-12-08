@@ -137,3 +137,52 @@ test('Create New Lead validates the form and books through the Desk bridge once'
  assert.equal((await bookManualLead({email:'est@a2z.test',input:{...input,address:'2 B St'},env,store,fetcher})).status,202,'a denied attempt can be retried');
  assert.equal((await bookManualLead({email:'x@a2z.test',input,env:{},store,fetcher})).status,503);
 });
+
+test('Create New Lead asks the Estimating Desk for possible duplicates',async ()=>{
+ const {findLeadDuplicates}=await import('../server/bid-import.mjs');
+ const env={ESTIMATING_DESK_URL:'https://desk.example.test',ESTIMATING_DESK_IMPORT_SECRET:'x'.repeat(32),
+  GHL_CONTACTS_PIT_TOKEN:'fixture',GHL_CONTACTS_LOCATION_ID:'loc'};
+ const calls=[];let reply=()=>Response.json({matches:[{id:'opp-1',name:'9 Oak Avenue',company:'Oak Builders Inc',stage:'Proposal Sent',
+  reason:'same_address_company',email:'leak@example.test'}],checked:41});
+ const fetcher=async (url,options)=>{calls.push({url,options});return reply();};
+ const found=await findLeadDuplicates({email:'est@a2z.test',input:{address:'9 Oak Ave',companyName:'Oak Builders',projectName:'',extra:'x'},env,fetcher});
+ assert.equal(found.status,200);assert.equal(found.checked,41);
+ assert.deepEqual([found.matches[0].id,found.matches[0].reason,found.matches[0].stage],['opp-1','same_address_company','Proposal Sent']);
+ assert.equal(found.matches[0].email,undefined,'only panel fields pass through');
+ assert.equal(calls[0].url,'https://desk.example.test/.netlify/functions/inbox-lead-duplicates');
+ assert.equal(calls[0].options.headers.Authorization,'Bearer '+'x'.repeat(32));
+ assert.deepEqual(JSON.parse(calls[0].options.body),{requestedBy:'est@a2z.test',locationId:'loc',address:'9 Oak Ave',companyName:'Oak Builders',projectName:''});
+ assert.equal(calls.every(call=>!call.url.includes('leadconnectorhq')),true,'no direct GHL read');
+ assert.deepEqual((await findLeadDuplicates({email:'est@a2z.test',input:{companyName:'Oak'},env,fetcher})).matches,[]);
+ assert.equal(calls.length,1,'nothing to check without an address or project name');
+ reply=()=>Response.json({error:'down'},{status:503});
+ assert.equal((await findLeadDuplicates({email:'est@a2z.test',input:{address:'9 Oak Ave'},env,fetcher})).status,502,'a failed check is not "no duplicates"');
+ reply=()=>Response.json({error:'no'},{status:403});
+ assert.equal((await findLeadDuplicates({email:'est@a2z.test',input:{address:'9 Oak Ave'},env,fetcher})).status,403);
+ assert.equal((await findLeadDuplicates({email:'est@a2z.test',input:{address:'9 Oak Ave'},env:{},fetcher})).status,503);
+});
+
+test('Create New Lead passes the duplicate confirmation to the Desk and can retry after a 409',async ()=>{
+ const {bookManualLead}=await import('../server/bid-import.mjs');
+ const keys=new Map();
+ const store={async setJSON(key,data,options){
+  if (options?.onlyIfNew&&keys.has(key)) return {modified:false};
+  keys.set(key,data);return {modified:true,etag:'e'};
+ },async delete(key){keys.delete(key);}};
+ const env={ESTIMATING_DESK_URL:'https://desk.example.test',ESTIMATING_DESK_IMPORT_SECRET:'x'.repeat(32),
+  GHL_CONTACTS_PIT_TOKEN:'fixture',GHL_CONTACTS_LOCATION_ID:'loc'};
+ const sent=[];
+ const fetcher=async (url,options)=>{
+  const body=JSON.parse(options.body);sent.push(body);
+  return body.allowDuplicate?Response.json({ok:true}):Response.json({error:'Already on the Desk.',reason:'possible_duplicate',matches:[{id:'opp-1',reason:'same_address_company'}]},{status:409});
+ };
+ const input={address:'9 Oak Ave',companyName:'Oak Builders',dueDate:'2026-12-11',projectName:'Garden Terrace'};
+ const blocked=await bookManualLead({email:'est@a2z.test',input,env,store,fetcher});
+ assert.deepEqual([blocked.status,blocked.reason,blocked.matches[0].id],[409,'possible_duplicate','opp-1']);
+ assert.equal(sent[0].allowDuplicate,undefined);
+ assert.equal(sent[0].dueDate,'2026-12-11','the form due date goes to the Desk');
+ const confirmed=await bookManualLead({email:'est@a2z.test',input:{...input,allowDuplicate:true},env,store,fetcher});
+ assert.equal(confirmed.status,202,'the reservation was freed, so the confirmed retry books');
+ assert.equal(sent[1].allowDuplicate,true);
+ assert.equal((await bookManualLead({email:'est@a2z.test',input:{...input,allowDuplicate:'yes'},env,store,fetcher})).status,409,'only a real true confirms');
+});

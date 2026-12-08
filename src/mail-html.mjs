@@ -54,12 +54,14 @@ export function safeUrl(value,protocols) {
  } catch {return '';}
 }
 
-// Resolve an image reference. Remote is https only; data: must be raster.
+// Resolve an image reference. Remote loads over https only; plain http
+// (PlanHub and other bid-board icons) is upgraded, since the frame CSP
+// allows https: images only. data: must be raster.
 export function resolveImage(value,images,remoteImages) {
  const raw=String(value||'').trim();
  if (/^cid:/i.test(raw)) return {url:embeddedImageUrl(images,normalizeContentId(raw.slice(4))),remote:false};
  if (/^data:/i.test(raw)) return {url:embeddedImageUrl({x:raw},'x'),remote:false};
- const external=safeUrl(raw,['https:']);
+ const external=safeUrl(raw.replace(/^http:\/\//i,'https://'),['https:']);
  return {url:external&&remoteImages?external:'',remote:Boolean(external)};
 }
 
@@ -179,6 +181,41 @@ export function buildMailDocument(html,{purify,images,remoteImages=false,dark=fa
  head.prepend(charset,csp,referrer,defaults);
 
  return {srcdoc:'<!DOCTYPE html>\n'+root.outerHTML,hasRemote,canvas};
+}
+
+// srcdoc frames inherit the host page CSP. Hosted and local builds send
+// style-src 'self', which blocks every <style> and style="" in the frame:
+// sender layout and our defaults both drop to browser defaults (Times, blue
+// links, raw margins). CSSOM writes are not gated by style-src, so re-apply
+// the same CSS through it. Where inline CSS already applies this only
+// repeats it in the same order, so the cascade result is unchanged.
+export function applyFrameStyles(doc) {
+ const view=doc?.defaultView;
+ if (!view) return;
+ if (typeof view.CSSStyleSheet==='function'&&'adoptedStyleSheets' in doc) {
+  const sheets=[];
+  for (const style of doc.querySelectorAll('style')) {
+   const sheet=new view.CSSStyleSheet();
+   try {sheet.replaceSync(style.textContent||'');} catch {continue;}
+   sheets.push(sheet);
+  }
+  doc.adoptedStyleSheets=sheets;
+ }
+ for (const element of doc.querySelectorAll('[style]')) element.style.cssText=element.getAttribute('style')||'';
+}
+
+// A remote image that still fails (no https on the sender's host) would show a
+// broken icon and its alt text, which takes the width of the text and pushes
+// the layout over. Clearing alt keeps the sender's own size; hide the rest.
+export function hideBrokenImage(image) {
+ image.setAttribute('alt','');
+ image.style.visibility='hidden';
+}
+
+export function hideBrokenImages(doc) {
+ for (const image of doc?.querySelectorAll?.('img[src]')||[]) {
+  if (image.complete&&!image.naturalWidth) hideBrokenImage(image);
+ }
 }
 
 export const MIN_ZOOM=0.5;

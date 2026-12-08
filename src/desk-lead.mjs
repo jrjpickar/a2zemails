@@ -11,8 +11,7 @@ export function deskLeadFields(message, body, project) {
   const [firstName, ...rest] = (display.includes('@') ? '' : display).split(/\s+/);
   const phone = text.match(/(?:\+?1[ .-]?)?\(?([2-9]\d{2})\)?[ .-]+(\d{3})[ .-]+(\d{4})\b/);
   const links = (text.match(/https?:\/\/[^\s<>"']+/gi) || []).map(s => s.replace(/[).,;]+$/, ''));
-  const date = message.due || labeled(/^(?:bid due(?: date)?|due date|bid deadline)\s*:\s*(\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})/im);
-  const usDate = date.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  const dueDate = isoDate(message.due) || leadDueDate(text);
   const type = labeled(/^contact type\s*:\s*(homeowner|general contractor)\b/im);
   const fields = {
     firstName, lastName: rest.join(' '), email,
@@ -20,7 +19,7 @@ export function deskLeadFields(message, body, project) {
     phone: phone && '+1' + phone.slice(1).join(''),
     projectName: labeled(/^(?:project(?: name)?|job name)\s*:\s*([^\r\n]+)/im) || project || message.subject.replace(/^(?:(?:re|fw|fwd):\s*)+/i, ''),
     address: labeled(/^(?:job address|project address|site address|job location|project location|address)\s*:\s*([^\r\n]+)/im),
-    dueDate: usDate ? usDate[3]+'-'+usDate[1].padStart(2,'0')+'-'+usDate[2].padStart(2,'0') : date,
+    dueDate,
     temperature: !outgoing && message.temperature,
     contactType: type && (/homeowner/i.test(type) ? 'Homeowner' : 'General Contractor'),
     planhubLink: links.find(s => /^https?:\/\/(?:[\w-]+\.)*planhub\.com(?:\/|$)/i.test(s)),
@@ -29,6 +28,37 @@ export function deskLeadFields(message, body, project) {
   return Object.fromEntries(Object.entries(fields)
     .filter(([,value]) => typeof value === 'string' && value.trim())
     .map(([key,value]) => [key,value.slice(0,2048)]));
+}
+
+const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+const dueLabel = String.raw`(?:bids?\s+(?:are\s+)?due(?:\s+date)?|bid\s+(?:submission\s+)?(?:date|deadline)|proposals?\s+due|due\s+date|submission\s+deadline|deadline|due)`;
+const dueValue = String.raw`(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|[a-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})`;
+// "Due: 12/11/2026 12:00 PM PST" (PlanHub), "Bid Due Date: Thursday, December 11, 2026",
+// "Bids are due on 12/11/26", "Due date - 2026-12-11". The label must start a line.
+const dueLine = new RegExp(String.raw`^[\s*•\-]*` + dueLabel + String.raw`\s*(?:on\s+|by\s+|[:\u2013\u2014-]\s*(?:on\s+|by\s+)?)` + dueValue, 'im');
+
+// YYYY-MM-DD for a real calendar date, else ''.
+export function isoDate(value) {
+  const match = String(value || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!match) return '';
+  const iso = match[1]+'-'+match[2].padStart(2,'0')+'-'+match[3].padStart(2,'0');
+  const date = new Date(iso+'T12:00:00Z');
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(iso) ? iso : '';
+}
+
+// The bid due date written in an email body, as YYYY-MM-DD for the date field.
+export function leadDueDate(text) {
+  const raw = String(text || '').match(dueLine)?.[1];
+  if (!raw) return '';
+  let match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (match) return isoDate(raw);
+  match = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$/);
+  if (match) return isoDate((match[3].length===2?'20'+match[3]:match[3])+'-'+match[1]+'-'+match[2]);
+  match = raw.match(/^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/i);
+  // "Dec", "Sept" and "December" are months; "Decimal" is not.
+  const word = match ? match[1].toLowerCase() : '';
+  const month = months.findIndex(name => name.startsWith(word) || (word==='sept' && name==='september'));
+  return match && month>=0 ? isoDate(match[3]+'-'+(month+1)+'-'+match[2]) : '';
 }
 
 // Kept for deep links; the Inbox now submits the form to its own server.

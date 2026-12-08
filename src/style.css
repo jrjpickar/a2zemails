@@ -170,3 +170,25 @@
 .new-lead-grid label{display:grid;gap:4px;font-size:12px}
 .new-lead-grid input,.new-lead-grid select{box-sizing:border-box;width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface,#fff);color:inherit;font:inherit}
 @media (max-width:520px){.new-lead-grid{grid-template-columns:1fr}}
+
+/* Create New Lead: non-modal, draggable panel so the email stays usable behind it. */
+.new-lead-dialog{position:fixed;inset:auto;top:72px;right:24px;left:auto;margin:0;z-index:30;width:min(560px,calc(100vw - 28px));max-height:calc(100dvh - 96px)}
+.new-lead-dialog.minimized{width:min(320px,calc(100vw - 28px))}
+.new-lead-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);cursor:move;user-select:none;touch-action:none}
+.new-lead-dialog.minimized .new-lead-header{border-bottom:0}
+.new-lead-tools{display:flex;gap:2px}
+.new-lead-tools button{width:28px;height:28px;border-radius:6px;font-size:18px;line-height:1;cursor:pointer}
+.new-lead-tools button:hover{background:var(--line)}
+.new-lead-body{padding:12px 16px 16px;overflow:auto}
+.new-lead-dupes{font-size:12px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);color:var(--muted)}
+.new-lead-dupes.ok{border-color:#cfe3b5;background:#f4f9ec;color:#3f5a1d}
+.new-lead-dupes.warn{border-color:#f0c88a;background:#fff7ea;color:#6b4407}
+.new-lead-dupes.stale{opacity:.6}
+.new-lead-dupes ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px;max-height:160px;overflow:auto}
+.new-lead-dupes li{display:grid;grid-template-columns:auto 1fr;column-gap:8px}
+.dupe-reason{grid-row:span 2;align-self:start;font-weight:700;font-size:11px;padding:1px 6px;border-radius:999px;background:#fde3b8}
+.dupe-name{font-weight:600;color:var(--ink,#252b22)}
+.dupe-meta{color:var(--muted)}
+.new-lead-confirm{display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:0 0 10px}
+.new-lead-dupes .link-button{padding:0;text-decoration:underline;color:inherit;font-weight:600}
+@media (max-width:760px){.new-lead-dialog{top:auto;bottom:0;right:0;left:0!important;width:100vw;border-radius:14px 14px 0 0}.new-lead-header{cursor:default}}

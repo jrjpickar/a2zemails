@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {MAIL_FRAME_SANDBOX,buildMailDocument,fitRatio} from './mail-html.mjs';
+import {MAIL_FRAME_SANDBOX,applyFrameStyles,buildMailDocument,fitRatio,hideBrokenImage,hideBrokenImages} from './mail-html.mjs';
 
 const purify=DOMPurify(window);
 const CANVAS_BACKGROUND={light:'#ffffff',dark:'#1e1e1e'};
@@ -44,11 +44,16 @@ export function RichMail({html,images,dark}:{html:string;images?:Record<string,s
   const iframe=frame.current;
   const doc=iframe?.contentDocument;
   if (!iframe||!doc) return;
+  applyFrameStyles(doc);
+  hideBrokenImages(doc);
   let scheduled=0;
   const schedule=()=>{if(!scheduled)scheduled=requestAnimationFrame(()=>{scheduled=0;fit();});};
   // Images and fonts change size after first paint.
   doc.addEventListener('load',schedule,true);
-  doc.addEventListener('error',schedule,true);
+  doc.addEventListener('error',event=>{
+   if (event.target instanceof doc.defaultView!.HTMLImageElement) hideBrokenImage(event.target);
+   schedule();
+  },true);
   doc.fonts?.addEventListener?.('loadingdone',schedule);
   // Focus inside the frame must not swallow app shortcuts.
   doc.addEventListener('keydown',event=>{

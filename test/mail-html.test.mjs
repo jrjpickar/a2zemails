@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MAIL_FRAME_SANDBOX,baseCss,buildMailDocument,fitRatio,mailFrameCsp,resolveImage,safeUrl} from '../src/mail-html.mjs';
+import {MAIL_FRAME_SANDBOX,applyFrameStyles,baseCss,hideBrokenImages,buildMailDocument,fitRatio,mailFrameCsp,resolveImage,safeUrl} from '../src/mail-html.mjs';
 
 // DOM cases need jsdom (not a project dependency). Run with it on the path to cover them.
 let purify, parse;
@@ -40,7 +40,9 @@ test('base CSS never forces wrapping or widths that collapse sender tables', () 
 test('image and link URL policy', () => {
  assert.deepEqual(resolveImage('https://cdn.example.test/a.png',{},false),{url:'',remote:true});
  assert.equal(resolveImage('https://cdn.example.test/a.png',{},true).url,'https://cdn.example.test/a.png');
- assert.equal(resolveImage('http://cdn.example.test/a.png',{},true).url,'');
+ assert.equal(resolveImage('http://cdn.example.test/a.png',{},true).url,'https://cdn.example.test/a.png','http images upgrade to https');
+ assert.deepEqual(resolveImage('http://cdn.example.test/a.png',{},false),{url:'',remote:true});
+ assert.equal(resolveImage('http://u:p@cdn.example.test/a.png',{},true).url,'');
  assert.equal(resolveImage('data:image/svg+xml;base64,PHN2Zz4=',{},true).url,'');
  assert.equal(resolveImage(png,{},false).url,png);
  assert.equal(resolveImage('cid:%3CLogo@x%3E',{'logo@x':png},false).url,png);
@@ -109,10 +111,12 @@ test('remote images and CSS backgrounds obey the external image choice', dom, ()
  assert.equal(pixel.getAttribute('width'),'1');
  assert.equal(pixel.getAttribute('alt'),'External image');
  assert.equal(plain.hasAttribute('src'),false);
+ assert.equal(plain.getAttribute('alt'),'Plain');
  assert.equal(hidden.doc.querySelector('table').hasAttribute('background'),false);
  const shown=render(html,{remoteImages:true});
  assert.equal(shown.doc.querySelector('img').getAttribute('src'),'https://t.example.test/pixel.gif');
  assert.equal(shown.doc.querySelector('img').getAttribute('referrerpolicy'),'no-referrer');
+ assert.equal(shown.doc.querySelectorAll('img')[1].getAttribute('src'),'https://t.example.test/plain.png');
  assert.equal(shown.doc.querySelector('table').getAttribute('background'),'https://t.example.test/bg.png');
  assert.equal(render('<p style="background:url(//t.example.test/x)">x</p>').hasRemote,true);
 });
@@ -150,4 +154,25 @@ test('fragments without html or body still produce a complete document', dom, ()
  const {srcdoc,doc}=render('Hello <b>there</b>');
  assert.match(srcdoc,/^<!DOCTYPE html>\n<html/);
  assert.equal(doc.body.querySelector('b').textContent,'there');
+});
+
+test('frame CSS is re-applied through CSSOM so an inherited host CSP cannot drop it', () => {
+ class Sheet {replaceSync(text) {if (text==='bad') throw new Error('bad');this.text=text;}}
+ const element=(style)=>({getAttribute:()=>style,style:{cssText:''}});
+ const styles=[{textContent:'p.MsoNormal{margin:0}'},{textContent:'bad'},{textContent:'a{color:#00f}'}];
+ const styled=[element('font-family:Calibri,sans-serif'),element('color:#333')];
+ const doc={adoptedStyleSheets:[],defaultView:{CSSStyleSheet:Sheet},
+  querySelectorAll:selector=>selector==='style'?styles:styled};
+ applyFrameStyles(doc);
+ assert.deepEqual(doc.adoptedStyleSheets.map(sheet=>sheet.text),['p.MsoNormal{margin:0}','a{color:#00f}']);
+ assert.deepEqual(styled.map(item=>item.style.cssText),['font-family:Calibri,sans-serif','color:#333']);
+ assert.doesNotThrow(()=>applyFrameStyles(null));
+});
+
+test('remote images that fail to load are hidden, not shown as broken icons', () => {
+ const image=(complete,naturalWidth)=>({complete,naturalWidth,alt:'Icon',style:{visibility:''},setAttribute(name,value){this[name]=value;}});
+ const images=[image(true,0),image(true,24),image(false,0)];
+ hideBrokenImages({querySelectorAll:()=>images});
+ assert.deepEqual(images.map(item=>[item.style.visibility,item.alt]),[['hidden',''],['','Icon'],['','Icon']],'alt text would widen the hidden box');
+ assert.doesNotThrow(()=>hideBrokenImages(null));
 });
