@@ -143,6 +143,10 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   const result=await hostedRequest('contacts',{query},liveToken,signal);
   return result.contacts||[];
  },[liveToken]);
+ const lookupLeadContacts=React.useCallback(async(query:string,signal:AbortSignal)=>{
+  const result=await hostedRequest('contacts',{query,purpose:'lead'},liveToken,signal);
+  return result.contacts;
+ },[liveToken]);
  async function liveRequest(path:string, body?:object, signal?:AbortSignal) {
   if (!onSignOut) return localRequest(path,body,signal);
   try { return await hostedRequest(path,body,liveToken,signal); }
@@ -1181,6 +1185,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   return <NewLeadDialog key={leadFor.id} initial={deskLeadFields(leadFor, body, project) as LeadFields}
    onClose={()=>setLeadFor(undefined)}
    onSubmit={async lead=>{await liveRequest('lead-create',lead);}}
+   lookupContacts={contactLookup?lookupLeadContacts:undefined}
    findDuplicates={(query,signal)=>liveRequest('lead-duplicates',query,signal)}/>;
  }
  function replyButtons(message:Message) {

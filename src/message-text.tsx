@@ -1,4 +1,5 @@
 import {Fragment} from 'react';
+import {reflowPlainText} from './text-reflow.mjs';
 import {embeddedImageUrl,inlineImageReferences} from './inline-images.mjs';
 
 type TextBlock = {quoted:boolean;lines:string[]};
@@ -22,6 +23,7 @@ function splitMessage(body:string):TextBlock[] {
   }
   if (content.trim() || (block.lines.length && block.lines.at(-1)?.trim())) block.lines.push(content);
  }
+ for (const item of blocks) item.lines=reflowPlainText(item.lines);
  return blocks.filter(item=>item.lines.some(line=>line.trim()));
 }
 

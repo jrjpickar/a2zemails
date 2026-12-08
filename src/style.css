@@ -168,7 +168,10 @@
 .mail-inline-image {max-width:100%;height:auto;vertical-align:middle;}
 .new-lead-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
 .new-lead-grid label{display:grid;gap:4px;font-size:12px}
-.new-lead-grid input,.new-lead-grid select{box-sizing:border-box;width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface,#fff);color:inherit;font:inherit}
+.lead-contact-search{display:grid;gap:4px;margin-bottom:10px;font-size:12px}
+.lead-contact-search [role=option]{display:block;width:100%;padding:6px;text-align:left;overflow-wrap:anywhere}
+.lead-contact-search [aria-selected=true]{outline:2px solid currentColor;outline-offset:-2px}
+.lead-contact-search input,.new-lead-grid input,.new-lead-grid select{box-sizing:border-box;width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface,#fff);color:inherit;font:inherit}
 @media (max-width:520px){.new-lead-grid{grid-template-columns:1fr}}
 
 /* Create New Lead: non-modal, draggable panel so the email stays usable behind it. */

@@ -22,17 +22,37 @@ async function contactSearch(config,criteria,fetchImpl,signal=AbortSignal.timeou
  return result.json();
 }
 
-export async function searchContacts(config,query,fetchImpl=fetch) {
+async function matchingContacts(config,query,pageLimit,fetchImpl) {
  if (typeof query!=='string'||query.length>100||/[\x00-\x1f\x7f]/.test(query)) throw new TypeError('Invalid contact search.');
  const trimmed=query.trim();
  if (trimmed.length<2) return [];
- const data=await contactSearch(config,{query:trimmed,pageLimit:12},fetchImpl);
+ const data=await contactSearch(config,{query:trimmed,pageLimit},fetchImpl);
+ return (Array.isArray(data.contacts)?data.contacts:[]).filter(person=>person&&(!person.locationId||person.locationId===config.locationId));
+}
+
+export async function searchLeadContacts(config,query,fetchImpl=fetch) {
+ const people=await matchingContacts(config,query,10,fetchImpl);
+ const clean=value=>typeof value==='string'?value.trim():'';
+ return people.filter(person=>person.id).slice(0,10).map(person=>{
+  const firstName=clean(person.firstName||person.firstNameRaw),lastName=clean(person.lastName||person.lastNameRaw);
+  const companyName=clean(person.companyName),email=clean(person.email),rawPhone=clean(person.phone);
+  const digits=rawPhone.replace(/\D/g,'');
+  const phone=/^1?\d{10}$/.test(digits)?'+1'+digits.slice(-10):rawPhone;
+  const name=clean(person.contactName||person.name)||[firstName,lastName].filter(Boolean).join(' ')||companyName||email||phone;
+  const temperature=config.fieldId?clean(person.customFields?.find(field=>field.id===config.fieldId)?.value):'';
+  const address=[person.address1||person.address,person.city,person.state].map(clean).filter(Boolean).join(', ');
+  return {id:person.id,name,firstName,lastName,companyName,email,phone,address,temperature};
+ });
+}
+
+export async function searchContacts(config,query,fetchImpl=fetch) {
+ const people=await matchingContacts(config,query,12,fetchImpl);
  const contacts=[];
  const seen=new Set();
- for (const person of Array.isArray(data.contacts)?data.contacts:[]) {
+ for (const person of people) {
   const address=typeof person.email==='string'?person.email.trim():'';
   const key=address.toLowerCase();
-  if ((person.locationId&&person.locationId!==config.locationId)||!contactAddress.test(address)||seen.has(key)) continue;
+  if (!contactAddress.test(address)||seen.has(key)) continue;
   seen.add(key);
   const name=[person.firstName,person.lastName].filter(value=>typeof value==='string').join(' ').trim();
   contacts.push({address,name:(name||String(person.name||'')).slice(0,180),source:'HighLevel'});
