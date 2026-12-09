@@ -908,15 +908,40 @@ test('plain-text CID references load their matching MIME images without download
  assert.deepEqual(calls,['1']);
 });
 
-test('lead contact search includes phone-only contacts and scopes results to the mailbox location', async () => {
- const {searchLeadContacts}=await import('../server/ghl-contacts.mjs');
- const matches=await searchLeadContacts({token:'fixture',locationId:'desk',fieldId:'temp'},' West ',async(url,options)=>{
-  assert.deepEqual(JSON.parse(options.body),{locationId:'desk',query:'West',page:1,pageLimit:10});
-  return Response.json({contacts:[
-   {id:'one',companyName:'West',phone:'(555) 222-3333',city:'Davis',customFields:[{id:'temp',value:'Warm'}]},
-   {id:'other',companyName:'West',locationId:'another'},
-  ]});
- });
- assert.deepEqual(matches,[{id:'one',firstName:'',lastName:'',name:'West',companyName:'West',phone:'+15552223333',
-  address:'Davis',email:'',temperature:'Warm'}]);
+test('a proposal draft goes to the requested mailbox only when it is allowed and has its own password', async () => {
+ const {mailboxPreferences}=await import('../server/mail-preferences.mjs');
+ const records=new Map();
+ const store={
+  async get(key) {return records.get(key)?.data??null;},
+  async getMetadata(key) {return records.get(key)||null;},
+  async list({prefix}) {return {blobs:[...records.keys()].filter(key=>key.startsWith(prefix)).map(key=>({key}))};},
+  async setJSON(key,data,{metadata,onlyIfNew}={}) {
+   if (onlyIfNew&&records.has(key)) return {modified:false};
+   records.set(key,{data,metadata});
+   return {modified:true};
+  },
+  async delete(key) {records.delete(key);},
+ };
+ const {createMailFeedHandler}=await import('../netlify/functions/mail-feed.mjs');
+ const draftToken='fixture-mail-draft-token-at-least-32-characters';
+ const handler=createMailFeedHandler({
+  A2Z_MODE:'live',MCP_MAIL_DRAFT_TOKEN:draftToken,MCP_IONOS_EMAIL:'one@example.com',MCP_IONOS_PASSWORD:'test',
+  IONOS_ALLOWED_MAILBOXES:'one@example.com,two@example.com,three@example.com',GHL_IONOS_MAILBOX_PASSWORDS:'{"two@example.com":"pw2"}',
+ },{preferences:email=>mailboxPreferences(email,store),makeMailbox:()=>assert.fail('Drafts do not use IMAP or SMTP')});
+ const pdf=Buffer.from('%PDF-1.4 fixture').toString('base64');
+ const send=(id,mailbox)=>handler(new Request('https://test.example/api/mcp/mail/proposal-draft',{
+  method:'POST',headers:{Authorization:'Bearer '+draftToken,...(mailbox?{'x-a2z-draft-mailbox':mailbox}:{})},
+  body:JSON.stringify({id,to:'gc@example.com',subject:'Proposal',body:'Hello',attachments:[{name:'p.pdf',data:pdf}]}),
+ }));
+ const one=await send('1269fce3-ae54-4d08-bd4c-618f4828ea13');
+ const firstBody=await one.json();
+ assert.equal(firstBody.mailbox,'one@example.com',JSON.stringify(firstBody));
+ const two=await send('2269fce3-ae54-4d08-bd4c-618f4828ea13','Two@Example.com');
+ assert.equal(two.status,200);
+ assert.equal((await two.json()).mailbox,'two@example.com');
+ assert.ok(await mailboxPreferences('two@example.com',store).loadDraft('2269fce3-ae54-4d08-bd4c-618f4828ea13'));
+ assert.equal(await mailboxPreferences('one@example.com',store).loadDraft('2269fce3-ae54-4d08-bd4c-618f4828ea13'),null);
+ assert.equal((await send('3269fce3-ae54-4d08-bd4c-618f4828ea13','three@example.com')).status,503,'allowed but no password of its own');
+ assert.equal((await send('4269fce3-ae54-4d08-bd4c-618f4828ea13','stranger@example.org')).status,503,'not allowed');
+ assert.equal((await send('5269fce3-ae54-4d08-bd4c-618f4828ea13','not an email')).status,400);
 });

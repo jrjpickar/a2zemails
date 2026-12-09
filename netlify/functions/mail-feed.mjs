@@ -33,7 +33,7 @@ export function createMailFeedHandler(env,{
   const action=url.pathname.slice(base.length).replace(/^\//,'');
   const proposalDraft=action==='proposal-draft';
   const drafting=action==='draft'||proposalDraft;
-  const login=mcpMailboxLogin(env,request,drafting?'MCP_MAIL_DRAFT_TOKEN':'MCP_MAIL_TOKEN');
+  const login=mcpMailboxLogin(env,request,drafting?'MCP_MAIL_DRAFT_TOKEN':'MCP_MAIL_TOKEN',proposalDraft?request.headers.get('x-a2z-draft-mailbox')||'':'');
   if (login.status) return json({error:login.status===401?'Unauthorized':'Mailbox feed is unavailable.'},login.status);
   const {email,password}=login;
   const params=url.searchParams;
@@ -55,7 +55,7 @@ export function createMailFeedHandler(env,{
      return !/\.pdf$/i.test(file.name)||pdf.subarray(0,5).toString('ascii')!=='%PDF-';
     }))) throw new TypeError('Attach one proposal PDF of 3 MB or less.');
     const saved=await preferences(email).saveDraft({id,to,cc,bcc,subject,body,attachments},{createOnly:true});
-    return saved?json({id,status:'draft_saved',...(proposalDraft?{attachmentCount:1}:{})}):json({error:'A different draft already uses that ID.'},409);
+    return saved?json({id,status:'draft_saved',...(proposalDraft?{attachmentCount:1,mailbox:email}:{})}):json({error:'A different draft already uses that ID.'},409);
    }
    if (drafting) return json({error:'Method not allowed.'},405);
    if (action==='export'&&request.method==='DELETE') {
