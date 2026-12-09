@@ -926,8 +926,10 @@ test('a proposal draft goes to the requested mailbox only when it is allowed and
  const draftToken='fixture-mail-draft-token-at-least-32-characters';
  const handler=createMailFeedHandler({
   A2Z_MODE:'live',MCP_MAIL_DRAFT_TOKEN:draftToken,MCP_IONOS_EMAIL:'one@example.com',MCP_IONOS_PASSWORD:'test',
-  IONOS_ALLOWED_MAILBOXES:'one@example.com,two@example.com,three@example.com',GHL_IONOS_MAILBOX_PASSWORDS:'{"two@example.com":"pw2"}',
- },{preferences:email=>mailboxPreferences(email,store),makeMailbox:()=>assert.fail('Drafts do not use IMAP or SMTP')});
+  IONOS_ALLOWED_MAILBOXES:'one@example.com',
+ },{preferences:email=>mailboxPreferences(email,store),makeMailbox:()=>assert.fail('Drafts do not use IMAP or SMTP'),
+  // Team directory: two was onboarded in Admin console > Team (no env entry, no password), three was offboarded.
+  directoryFactory:()=>({access:async email=>({allowed:email==='two@example.com'})})});
  const pdf=Buffer.from('%PDF-1.4 fixture').toString('base64');
  const send=(id,mailbox)=>handler(new Request('https://test.example/api/mcp/mail/proposal-draft',{
   method:'POST',headers:{Authorization:'Bearer '+draftToken,...(mailbox?{'x-a2z-draft-mailbox':mailbox}:{})},
@@ -941,7 +943,7 @@ test('a proposal draft goes to the requested mailbox only when it is allowed and
  assert.equal((await two.json()).mailbox,'two@example.com');
  assert.ok(await mailboxPreferences('two@example.com',store).loadDraft('2269fce3-ae54-4d08-bd4c-618f4828ea13'));
  assert.equal(await mailboxPreferences('one@example.com',store).loadDraft('2269fce3-ae54-4d08-bd4c-618f4828ea13'),null);
- assert.equal((await send('3269fce3-ae54-4d08-bd4c-618f4828ea13','three@example.com')).status,503,'allowed but no password of its own');
- assert.equal((await send('4269fce3-ae54-4d08-bd4c-618f4828ea13','stranger@example.org')).status,503,'not allowed');
+ assert.equal((await send('3269fce3-ae54-4d08-bd4c-618f4828ea13','three@example.com')).status,403,'offboarded');
+ assert.equal((await send('4269fce3-ae54-4d08-bd4c-618f4828ea13','stranger@example.org')).status,403,'not in the directory');
  assert.equal((await send('5269fce3-ae54-4d08-bd4c-618f4828ea13','not an email')).status,400);
 });

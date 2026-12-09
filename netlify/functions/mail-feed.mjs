@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {getStore} from '@netlify/blobs';
 import {mcpMailboxLogin} from '../../server/mcp-mail-auth.mjs';
+import {teamDirectory} from '../../server/team-directory.mjs';
 import {createIonosMailbox,ionosConfig} from '../../server/ionos.mjs';
 import {mailboxPreferences} from '../../server/mail-preferences.mjs';
 import {dashboardQueues,commandCenterStats} from '../../src/model.mjs';
@@ -26,6 +27,7 @@ export function createMailFeedHandler(env,{
  makeMailbox=createIonosMailbox,
  preferences=mailboxPreferences,
  downloads=email=>stagedAttachments(email,getStore({name:'mcp-mail-downloads',consistency:'strong'})),
+ directoryFactory=teamDirectory,
 }={}) {
  return async request=>{
   if (!['GET','POST','DELETE'].includes(request.method)) return json({error:'Method not allowed.'},405);
@@ -33,9 +35,21 @@ export function createMailFeedHandler(env,{
   const action=url.pathname.slice(base.length).replace(/^\//,'');
   const proposalDraft=action==='proposal-draft';
   const drafting=action==='draft'||proposalDraft;
-  const login=mcpMailboxLogin(env,request,drafting?'MCP_MAIL_DRAFT_TOKEN':'MCP_MAIL_TOKEN',proposalDraft?request.headers.get('x-a2z-draft-mailbox')||'':'');
+  const login=mcpMailboxLogin(env,request,drafting?'MCP_MAIL_DRAFT_TOKEN':'MCP_MAIL_TOKEN');
   if (login.status) return json({error:login.status===401?'Unauthorized':'Mailbox feed is unavailable.'},login.status);
-  const {email,password}=login;
+  let {email}=login;
+  const {password}=login;
+  // A proposal draft may name another mailbox (a senior admin drafting for a teammate, checked in the Desk).
+  // The bearer token already passed. The mailbox must have access in the team directory: senior admins,
+  // IONOS_ALLOWED_MAILBOXES and mailboxes onboarded in Admin console > Team, minus offboarded ones.
+  // A draft is only stored, so no mailbox password is needed.
+  const requested=proposalDraft?(request.headers.get('x-a2z-draft-mailbox')||'').trim().toLowerCase():'';
+  if (requested&&requested!==email) {
+   if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(requested)||requested.length>254) return json({error:'Invalid draft mailbox.'},400);
+   const access=await directoryFactory(env).access(requested,Date.now()).catch(()=>null);
+   if (!access?.allowed) return json({error:'That mailbox does not have Inbox access.'},403);
+   email=requested;
+  }
   const params=url.searchParams;
   try {
    if (drafting && request.method==='POST') {
