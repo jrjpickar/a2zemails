@@ -383,3 +383,6 @@ select, kbd, .project-tag, .gray, .attachments h3 span, .chips button { backgrou
 .mailbox-switcher li small, .mailbox-switcher li b { color: inherit; }
 .mailbox-switcher li small { opacity: .72; }
 .not-spam { cursor: pointer; margin-left: 4px; }
+.orange { background: #fbe6d4; color: #8a4a17; }
+:root:not([data-theme="color"]) .orange { background: #4a3523; color: #ffd9b8; }
+.reply-attachments { margin: 8px 0 12px; }

@@ -67,3 +67,12 @@ test('worker stays offline unless both live gates are enabled',()=>{
  assert.equal(r.status,0,r.stderr);
  assert.match(r.stdout,/connections are disabled/);
 });
+
+test('vendor mail sorts to Vendor without stealing bids, RFIs or invoices',()=>{
+ assert.equal(classify('Roll-off dumpster pricing for Garden Grove'),'Vendor');
+ assert.equal(classify('Updated W-9 and certificate of insurance','', 'sales@supplier.example'),'Vendor');
+ assert.equal(classify('Invoice 1042 from our dumpster vendor'),'Invoices');
+ assert.equal(classify('RFI #4 disposal limits'),'RFIs & Change Orders');
+ assert.equal(classify('Bid Invitation - Brea Mall','Hauling included'),'Bid Invitations');
+ assert.equal(classify('Hello','','x@vendor.example',{'vendor.example':'Vendor'}),'Vendor');
+});

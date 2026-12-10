@@ -5,7 +5,7 @@ export const projects = [
  {id:'P-263', name:'Riverside Warehouse', gc:'Atlas Construction', aliases:['Riverside','520 River Road','EST-263']},
  {id:'P-275', name:'Civic Center Annex', gc:'Meridian Group', aliases:['Civic Center','310 Main Street','EST-275']}
 ];
-export const categories = ['Bid Invitations','Estimating','RFIs & Change Orders','Dispatch','Invoices','General'];
+export const categories = ['Bid Invitations','Estimating','RFIs & Change Orders','Dispatch','Invoices','Vendor','General'];
 export function currentMessageText(body) {
  return body.split(/^\s*(?:-{2,}\s*(?:original|forwarded) message\s*-*|begin forwarded message:|on .+ wrote:|from:[^\n]+\n(?:\s*\n)?\s*(?:sent|date):)/im,1)[0]
   .replace(/^\s*>.*$/gm,'');
@@ -31,6 +31,8 @@ export function keywordCategory(subject, body='', keywords=[]) {
  }
  return '';
 }
+// Suppliers, subs and service providers A2Z buys from. Runs after the project rules so bids, RFIs and invoices keep priority.
+const vendorSignals=/\b(vendors?|suppliers?|subcontractors?|roll[- ]?off|dumpsters?|disposal|hauling|equipment rental|rental yard|w-?9|certificate of insurance|coi|price list|material quote|statement of account)\b/;
 export function classify(subject, body='', sender='', rules={}, keywords=[]) {
  const domain=sender.toLowerCase().split('@')[1];
  if(domain && Object.hasOwn(rules,domain) && categories.includes(rules[domain])) return rules[domain];
@@ -47,6 +49,7 @@ export function classify(subject, body='', sender='', rules={}, keywords=[]) {
  if(/\b(dispatch|schedule update|notice to proceed|ntp|crew)\b/.test(s)) return categories[3];
  if(/\b(addend(?:um|a)|estimates?|proposals?)\b/.test(s)) return categories[1];
  }
+ if(vendorSignals.test(sender.toLowerCase())||vendorSignals.test(subject.toLowerCase())||vendorSignals.test(currentMessageText(body).toLowerCase().slice(0,4000))) return 'Vendor';
  return 'General';
 }
 export function matchProject(content) {

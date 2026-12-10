@@ -19,6 +19,7 @@ Estimating: demo bid or quote submission, revision, pre-award scope or price cla
 RFIs & Change Orders: a formal RFI, design clarification during active work, or a change to awarded scope. A generic "Project Message" header alone is insufficient.
 Dispatch: field scheduling, crew assignment, site logistics, or notice to proceed.
 Invoices: invoices, remittance, payment, receipts, or purchase orders. A bid amount or incidental mention of payment does not make a message an invoice.
+Vendor: suppliers, subcontractors, disposal, hauling, equipment rental or service providers A2Z buys from: quotes, price lists, W-9s, insurance certificates, onboarding. A vendor's invoice for a job stays Invoices.
 General: clearly routine correspondence without a specialized purpose. Use Uncertain if missing context or conflicting evidence prevents a confident decision. Never guess missing facts.`;
 
 const responseFormat = {

@@ -5,7 +5,7 @@ import {SearchFilters,defaultSearchFilters,type SearchFiltersValue} from './sear
 import {downloadMailCsv,mailCsvHeader,mailCsvRows} from './mail-csv.mjs';
 import React,{useEffect,useMemo,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {LayoutDashboard,ClipboardList,FolderKanban,Calculator,FileQuestion,HardHat,Receipt,Inbox,Send,FileText,Archive,Trash2,ShieldAlert,Plus,Search,SlidersHorizontal,PanelLeft,ChevronDown,ChevronLeft,Star,Paperclip,Reply,ReplyAll,Forward,MoreHorizontal,ArrowUpRight,Mail,Clock3,X,Check,Download,RotateCcw,MailOpen,Menu,ArrowRight,Moon,Palette,Settings2,Users,Sparkles,ShieldCheck} from 'lucide-react';
+import {LayoutDashboard,ClipboardList,FolderKanban,Calculator,FileQuestion,HardHat,Receipt,Truck,Inbox,Send,FileText,Archive,Trash2,ShieldAlert,Plus,Search,SlidersHorizontal,PanelLeft,ChevronDown,ChevronLeft,Star,Paperclip,Reply,ReplyAll,Forward,MoreHorizontal,ArrowUpRight,Mail,Clock3,X,Check,Download,RotateCcw,MailOpen,Menu,ArrowRight,Moon,Palette,Settings2,Users,Sparkles,ShieldCheck} from 'lucide-react';
 import {categories,projects,seed,classify,matchProject,searchMail,initialState,threadFor,rowActions,appendSignature,dashboardQueues} from './model.mjs';
 import {deskLeadFields} from './desk-lead.mjs';
 import {NewLeadDialog,type LeadFields} from './new-lead-form';
@@ -60,11 +60,11 @@ const samples=seed as Message[];
 const demo='operations@a2z.example';
 const identities=[demo,'estimating@a2z.example'];
 const groups=[
- {label:'WORKSPACE', links:[['Command Center',LayoutDashboard],['Bid Invitations',ClipboardList],['Active Projects',FolderKanban],['Estimating',Calculator],['RFIs & Change Orders',FileQuestion],['Dispatch',HardHat],['Invoices',Receipt],['General',Mail]]},
+ {label:'WORKSPACE', links:[['Command Center',LayoutDashboard],['Bid Invitations',ClipboardList],['Active Projects',FolderKanban],['Estimating',Calculator],['RFIs & Change Orders',FileQuestion],['Dispatch',HardHat],['Invoices',Receipt],['Vendor',Truck],['General',Mail]]},
  {label:'MAILBOX',links:[['Inbox',Inbox],['Starred',Star],['Sent',Send],['Drafts',FileText],['Archive',Archive],['Trash',Trash2],['Spam',ShieldAlert]]}
 ] as const;
-const tags:Record<string,string>={'Bid Invitations':'Bid Invitation','Estimating':'Estimating','RFIs & Change Orders':'RFI / Change Order','Dispatch':'Dispatch','Invoices':'Invoices','General':'General'};
-const tones:Record<string,string>={'Bid Invitations':'gold','Estimating':'purple','RFIs & Change Orders':'blue','Dispatch':'green','Invoices':'rose','General':'gray'};
+const tags:Record<string,string>={'Bid Invitations':'Bid Invitation','Estimating':'Estimating','RFIs & Change Orders':'RFI / Change Order','Dispatch':'Dispatch','Invoices':'Invoices','Vendor':'Vendor','General':'General'};
+const tones:Record<string,string>={'Bid Invitations':'gold','Estimating':'purple','RFIs & Change Orders':'blue','Dispatch':'green','Invoices':'rose','Vendor':'orange','General':'gray'};
 const storageKey='a2z-sandbox-v1';
 const liveSignatureKey = 'a2z-ionos-signatures';
 const localToken = document.querySelector<HTMLMetaElement>('meta[name="a2z-live-token"]')?.content;
@@ -1143,7 +1143,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   setSelected(copy.id);
   setLivePreview({kind:'mail',id:copy.id,part:file.part,name:file.name,hosted});
  }
- function renderAttachments(messages:Message[]) {
+ function renderAttachments(messages:Message[],inReply=false) {
   const cards=messages.flatMap(row=>{
    const result=bodies[row.id];
    const message=result&&'body' in result&&result.attachments?{...row,attachments:result.attachments}:row;
@@ -1154,7 +1154,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
    : message.files.map((name,index)=>({key:message.id+':'+index,name,message,open:()=>setPreview(name)}));
   });
   if (!cards.length) return null;
-  return <section className="attachments thread-attachments"><h3><Paperclip size={15}/> Attachments <span>{cards.length}</span></h3>
+  return <section className={'attachments '+(inReply?'reply-attachments':'thread-attachments')}><h3><Paperclip size={15}/> {inReply?'Attached to this reply':'Attachments'} <span>{cards.length}</span></h3>
    <div>{cards.map(({key,name,message,open})=><button type="button" key={key} onClick={open}>
     <span className="file-icon"><FileText size={19}/></span><span><b>{name}</b><small>{message.name} · <MessageTimestamp value={message.date}/></small></span><Download size={16}/>
    </button>)}</div>
@@ -1323,7 +1323,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   {smartReplies?.id===currentRow.id?smartReplies.replies.map((text,index)=><button type="button" key={index} title={text} onClick={()=>start('Reply',currentRow,text)}>{text}</button>)
    :<button type="button" className="smart-replies-get" disabled={smartBusy} onClick={()=>void suggestReplies(currentRow)}><Sparkles size={13}/> {smartBusy?'Thinking…':'Suggest replies'}</button>}
  </div>}
- {newest.length>0&&<section className="thread"><h3>Conversation · {related.length} messages</h3>{newest.map(m=><details key={m.id} onToggle={e=>{if(e.currentTarget.open&&needsReaderBody(m)&&!bodies[m.id])void loadBody(m).catch(()=>{})}}><summary>{m.name} · <MessageTimestamp value={m.date}/></summary>{newLeadLink(m)}{renderBody(m)}</details>)}</section>}
+ {newest.length>0&&<section className="thread"><h3>Conversation · {related.length} messages</h3>{newest.map(m=><details key={m.id} onToggle={e=>{if(e.currentTarget.open&&needsReaderBody(m)&&!bodies[m.id])void loadBody(m).catch(()=>{})}}><summary>{m.name} · <MessageTimestamp value={m.date}/></summary>{newLeadLink(m)}{renderAttachments([m],true)}{renderBody(m)}</details>)}</section>}
  <div className="metadata" hidden={!!liveToken}><label>Project<select value={currentRow.project} onChange={e=>{change([currentRow.id],{project:e.target.value});setToast('Project assignment saved')}}><option value="">Unassigned</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Category<select value={currentRow.category} onChange={e=>{change([currentRow.id],{category:e.target.value});setToast('Category corrected')}}>{categories.map(c=><option key={c}>{c}</option>)}</select></label><button onClick={()=>{const domain=currentRow.from.split('@')[1];setState(s=>({...s,rules:{...s.rules,[domain]:currentRow.category}}));setToast('Rule saved for future messages from '+domain)}}>Remember sender domain rule</button></div>
  </div></div><nav className="mobile-dock mobile-replies" aria-label="Message actions">{replyButtons(currentRow)}</nav></>:<div className="reader-empty"><Inbox size={29}/><h2>Select a message</h2><p>Open a conversation to read it here.</p></div>}</section>
  </div>}
