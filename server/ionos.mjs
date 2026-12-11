@@ -276,6 +276,12 @@ function previewType(file,content) {
  return raster || 'application/octet-stream';
 }
 
+export function forwardedMessageReference(input) {
+ if (input==null) return undefined;
+ if (!messageLocation(input.messageId) || typeof input.text!=='string' || !input.text || input.text.length>150000) throw new TypeError('Invalid forwarded message.');
+ return {messageId:input.messageId,text:input.text};
+}
+
 export function forwardedReferences(input) {
  if (input===undefined) return [];
  if (!Array.isArray(input)||input.length>10) throw new TypeError('Forward up to 10 attachments.');
@@ -1089,8 +1095,30 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
    const linksText=links.length?'\n\nDownloads (links expire in 7 days)\n'+links.map(link=>link.name+'\n'+link.url).join('\n\n'):'';
    const linksHtml=links.length?'<p>Downloads (links expire in 7 days)</p><ul>'+links.map(link=>'<li><a href="'+escape(link.url)+'">'+escape(link.name)+'</a></li>').join('')+'</ul>':'';
    const inlineHtml=inline?'<p><img src="cid:'+cid+'" alt="Email signature" style="max-width:320px;height:auto"></p>':'';
-   const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">'+
+   let html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">'+
     escape(body).replace(/\r\n|\r|\n/g,'<br>')+'</div>'+inlineHtml+linksHtml;
+   const forward=forwardedMessageReference(input.forwardedMessage);
+   if (forward) {
+    const original=await mailbox.body(forward.messageId);
+    if (!original || original.truncated || (original.body.trimEnd()||(original.html?'[Original email]':''))!==forward.text.trimEnd()) throw new TypeError('The original email changed or is unavailable. Open it again before forwarding.');
+    const offset=body.lastIndexOf(forward.text);
+    if (offset<0) throw new TypeError('The forwarded text changed. Reopen the message to forward its original formatting.');
+    if (original.html) {
+     let source=original.html;
+     for (const [index,[imageCid,url]] of Object.entries(original.images||{}).entries()) {
+      const match=/^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(url);
+      if (!match) continue;
+      const outgoingCid='a2z-forward-'+index+'-'+id+'@'+config.email.split('@')[1];
+      source=source.replace(/\bcid:([^\s"'<>]+)/gi,(value,cid)=>normalizeContentId(cid)===imageCid?'cid:'+outgoingCid:value);
+      attachments.push({filename:'forward-image-'+index+'.'+match[1].split('/')[1],content:Buffer.from(match[2],'base64'),contentType:match[1],cid:outgoingCid});
+     }
+     const plain=value=>'<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5">'+escape(value).replace(/\r\n|\r|\n/g,'<br>')+'</div>';
+     const before=plain(body.slice(0,offset));
+     const after=plain(body.slice(offset+forward.text.length))+inlineHtml+linksHtml;
+     // Keep the original head styles and body attributes for full HTML documents.
+     html=/<body\b[^>]*>/i.test(source)?source.replace(/<body\b[^>]*>/i,tag=>tag+before).replace(/<\/body\s*>/i,()=>after+'</body>'):before+source+after;
+    }
+   }
    if (inline) attachments.push({filename:'signature.'+inline.type.split('/')[1],content:inline.content,contentType:inline.type,cid});
    const message = {
     from:config.email,to,cc,bcc,subject,text:body+linksText,html,textEncoding:'quoted-printable',attachments:[...attachments,...uploaded],

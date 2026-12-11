@@ -386,3 +386,6 @@ select, kbd, .project-tag, .gray, .attachments h3 span, .chips button { backgrou
 .orange { background: #fbe6d4; color: #8a4a17; }
 :root:not([data-theme="color"]) .orange { background: #4a3523; color: #ffd9b8; }
 .reply-attachments { margin: 8px 0 12px; }
+
+.forward-preview { margin:0 20px 16px; padding:12px; border:1px solid var(--line); border-radius:8px; flex-shrink:0; max-height:360px; overflow:auto; min-width:0; }
+.forward-preview > small { display:block; margin-bottom:10px; opacity:.7; }

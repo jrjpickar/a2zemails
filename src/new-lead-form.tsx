@@ -21,13 +21,13 @@ const reasonLabels:Record<string,string>={
  same_address_company:'Same address and company',same_address:'Same address',
  same_building:'Same building',same_project_name:'Same project name',
 };
-type Check={state:'idle'|'checking'|'done'|'error';matches:DeskMatch[];checked:number};
+type Check={state:'idle'|'checking'|'done'|'error';matches:DeskMatch[];checked:number;partial?:boolean};
 
 // Create New Lead: the email pre-fills what it can; the user fixes the rest and submits once.
 // Non-modal and draggable so the email behind it stays readable and copyable.
 export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupContacts}:{initial:LeadFields;lookupContacts?:Lookup;
  onSubmit:(lead:LeadFields)=>Promise<void>;onClose:()=>void;
- findDuplicates:(query:DuplicateQuery,signal:AbortSignal)=>Promise<{matches?:DeskMatch[];checked?:number}>}) {
+ findDuplicates:(query:DuplicateQuery,signal:AbortSignal)=>Promise<{matches?:DeskMatch[];checked?:number;partial?:boolean}>}) {
  const dialog=useRef<HTMLDialogElement>(null);
  const drag=useRef<{id:number;x:number;y:number;left:number;top:number}|null>(null);
  const [position,setPosition]=useState<{left:number;top:number}|null>(null);
@@ -51,14 +51,14 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
   setCheck(value=>({...value,state:'checking'}));
   const timer=setTimeout(()=>{
    findDuplicates(query,controller.signal)
-    .then(result=>setCheck({state:'done',matches:Array.isArray(result.matches)?result.matches:[],checked:result.checked||0}))
+    .then(result=>{if (!controller.signal.aborted) setCheck({state:'done',matches:Array.isArray(result.matches)?result.matches:[],checked:result.checked||0,partial:result.partial});})
     .catch(()=>{if (!controller.signal.aborted) setCheck({state:'error',matches:[],checked:0});});
   },600);
   return ()=>{clearTimeout(timer);controller.abort();};
  // eslint-disable-next-line react-hooks/exhaustive-deps
  },[queryKey,retry]);
  // A change to the address or company is a new question for the user.
- useEffect(()=>{setConfirmNew(false);setDeskBlocked(false);},[query.address,query.companyName]);
+ useEffect(()=>{setConfirmNew(false);setDeskBlocked(false);},[queryKey]);
 
  const exact=check.matches.some(match=>match.reason==='same_address_company')||deskBlocked;
 
@@ -153,9 +153,11 @@ function DuplicateList({check,onRetry}:{check:Check;onRetry:()=>void}) {
  if (check.state==='error') return <div className="new-lead-dupes warn" role="status">
   Could not check the Estimating Desk for duplicates. <button type="button" className="link-button" onClick={onRetry}>Try again</button></div>;
  if (check.state==='checking'&&!check.matches.length) return <div className="new-lead-dupes" role="status">Checking the Estimating Desk for duplicates…</div>;
+ if (check.partial&&!check.matches.length) return <div className="new-lead-dupes warn" role="status">Some duplicate checks could not finish. <button type="button" className="link-button" onClick={onRetry}>Try again</button></div>;
  if (!check.matches.length) return <div className="new-lead-dupes ok" role="status">No matching opportunities among {check.checked} on the Estimating Desk.</div>;
  return <div className={'new-lead-dupes warn'+(check.state==='checking'?' stale':'')} role="status">
   <strong>Possible duplicates on the Estimating Desk</strong>
+  {check.partial&&<p>Some checks could not finish. <button type="button" className="link-button" onClick={onRetry}>Try again</button></p>}
   <ul>{check.matches.map(match=><li key={match.id||match.name+match.address}>
    <span className="dupe-reason">{reasonLabels[match.reason]||'Match'}</span>
    <span className="dupe-name">{match.name||match.address||'Untitled opportunity'}</span>

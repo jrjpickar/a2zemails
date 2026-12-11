@@ -1,3 +1,4 @@
+import {duplicateQueries,mergeDuplicateMatches} from './duplicate-queries.mjs';
 import {createHash} from 'node:crypto';
 import {bidLeadConfig,bidReportStore,readDesk,dayInCalifornia,qualify,dryRunBidLeads} from './bid-leads.mjs';
 
@@ -191,18 +192,27 @@ export async function findLeadDuplicates({email,input,env,fetcher=fetch}) {
  if (!settings||!desk) return {status:503,error:'The Estimating Desk duplicate check is not configured.'};
  const query={address:clean(input?.address,300),companyName:clean(input?.companyName,200),projectName:clean(input?.projectName,300)};
  if (!query.address&&!query.projectName) return {status:200,matches:[],checked:0};
- let result;
- try {
-  result=await fetcher(settings.duplicatesUrl,{
+ const probes=duplicateQueries(query);
+ async function probe(item) {
+  const result=await fetcher(settings.duplicatesUrl,{
    method:'POST',headers:{Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'},
-   signal:AbortSignal.timeout(15000),body:JSON.stringify({requestedBy:email,locationId:desk.locationId,...query}),
+   signal:AbortSignal.timeout(15000),body:JSON.stringify({requestedBy:email,locationId:desk.locationId,...item.query}),
   });
- } catch {return {status:502,error:'The Estimating Desk did not answer the duplicate check.'};}
- if (result.status===403) return {status:403,error:'This mailbox user has no Estimating Desk access.'};
- const data=await result.json().catch(()=>null);
- // A failed check is never reported as "no duplicates".
- if (!result.ok||!data||!Array.isArray(data.matches)) return {status:502,error:'The Estimating Desk could not be checked for duplicates.'};
- return {status:200,matches:data.matches.slice(0,8).map(deskMatch),checked:Number(data.checked)||0};
+  if (result.status===403) return {denied:true};
+  const data=await result.json().catch(()=>null);
+  if (!result.ok||!data||!Array.isArray(data.matches)) throw new Error('Duplicate check failed');
+  return {matches:data.matches.map(deskMatch),checked:Math.max(0,Number(data.checked)||0),broader:item.broader};
+ }
+ // Authorize the original query before running broader checks.
+ let first;
+ try {first=await probe(probes[0]);}
+ catch {return {status:502,error:'The Estimating Desk could not be checked for duplicates.'};}
+ if (first.denied) return {status:403,error:'This mailbox user has no Estimating Desk access.'};
+ const extra=await Promise.allSettled(probes.slice(1).map(probe));
+ if (extra.some(item=>item.status==='fulfilled'&&item.value.denied)) return {status:403,error:'This mailbox user has no Estimating Desk access.'};
+ const successful=[first,...extra.filter(item=>item.status==='fulfilled').map(item=>item.value)];
+ return {status:200,matches:mergeDuplicateMatches(successful),checked:Math.max(...successful.map(item=>item.checked)),
+  partial:extra.some(item=>item.status==='rejected')};
 }
 
 const text=(value,max)=>typeof value==='string'?value.slice(0,max):'';

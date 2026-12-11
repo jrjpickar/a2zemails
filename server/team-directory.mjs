@@ -6,6 +6,7 @@ export {seniorAdmins};
 
 // Team access directory. Senior admins (SENIOR_ADMIN_EMAILS) onboard and offboard mailboxes
 // from the app without editing IONOS_ALLOWED_MAILBOXES or redeploying.
+// Senior roles come only from environment variables; the directory can grant admin roles.
 // Effective access: senior admins and admins (ADMIN_EMAILS), plus env-listed and onboarded mailboxes, minus offboarded mailboxes.
 
 const directoryKey = 'directory';
@@ -89,8 +90,12 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
   }
   return cache;
  }
+ function entryRole(email,entry) {
+  const configured=roleOf(env,email);
+  return configured!=='user'?configured:entry?.role==='admin'?'admin':'user';
+ }
  function entryAccess(email,entry) {
-  if (admins.has(email) || mailAdmins.has(email)) return true;
+  if (entryRole(email,entry)!=='user') return true;
   if (entry?.status==='offboarded') return false;
   return envAllowed.has(email) || entry?.status==='active';
  }
@@ -100,8 +105,8 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
   const revoked = Boolean(entry?.revokedAt && (!issued || issued<entry.revokedAt));
   return {
    allowed: entryAccess(address,entry) && !revoked,
-   admin: admins.has(address),
-   role: roleOf(env,address),
+   admin: entryRole(address,entry)==='senior',
+   role: entryRole(address,entry),
    name: displayName(address,entry?.name),
    namedByAdmin: Boolean(entry?.name),
   };
@@ -120,8 +125,9 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
    return {
     email,name:displayName(email,entry.name),customName:entry.name||'',
     status:entryAccess(email,entry)?'active':'offboarded',
-    admin:admins.has(email),role:roleOf(env,email),envListed:envAllowed.has(email),
+    admin:entryRole(email,entry)==='senior',role:entryRole(email,entry),envListed:envAllowed.has(email),
     addedAt:entry.addedAt||null,addedBy:entry.addedBy||null,
+    roleUpdatedAt:entry.roleUpdatedAt||null,roleUpdatedBy:entry.roleUpdatedBy||null,
     offboardedAt:entry.status==='offboarded'?entry.offboardedAt||null:null,
     offboardedBy:entry.status==='offboarded'?entry.offboardedBy||null:null,
     revokedAt:entry.revokedAt||null,
@@ -132,7 +138,7 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
  async function update(actor,input) {
   const op = input?.op;
   const email = typeof input?.email==='string' ? input.email.trim().toLowerCase() : '';
-  if (!['onboard','offboard','revoke','rename','set-ghl-password','clear-ghl-password'].includes(op)) throw new TypeError('Unknown team action.');
+  if (!['onboard','offboard','revoke','rename','set-ghl-password','clear-ghl-password','promote-admin'].includes(op)) throw new TypeError('Unknown team action.');
   if (!mailboxAddress.test(email) || email.length>254) throw new TypeError('Enter a full mailbox address.');
   if (admins.has(email) && ['onboard','offboard','revoke'].includes(op)) throw new TypeError('Senior admins are managed with SENIOR_ADMIN_EMAILS.');
   if (mailAdmins.has(email) && ['onboard','offboard','revoke'].includes(op)) throw new TypeError('Admins are managed with ADMIN_EMAILS.');
@@ -146,7 +152,14 @@ export function teamDirectory(env, {storeFactory=()=>getStore({name:'team-direct
    const current = await blobs().getWithMetadata(directoryKey,{type:'json'});
    const data = normalize(current?.data);
    const entry = {...(data.users[email]||{})};
-   if (op==='onboard') {
+   if (entryRole(email,entry)==='senior' && ['onboard','offboard','revoke'].includes(op)) throw new TypeError('Senior admins cannot be offboarded or revoked here.');
+   if (entryRole(email,entry)==='admin' && ['onboard','offboard','revoke'].includes(op)) throw new TypeError('Admins cannot be offboarded or revoked here.');
+   if (op==='promote-admin') {
+    const actorEntry=data.users[String(actor||'').trim().toLowerCase()];
+    if (entryRole(String(actor||'').trim().toLowerCase(),actorEntry)!=='senior') throw new TypeError('Only a senior admin can appoint admins.');
+    if (entryRole(email,entry)!=='user' || !entryAccess(email,entry)) throw new TypeError('Choose an active user to promote.');
+    Object.assign(entry,{role:'admin',roleUpdatedAt:stamp,roleUpdatedBy:actor});
+   } else if (op==='onboard') {
     Object.assign(entry,{status:'active',addedAt:stamp,addedBy:actor});
     delete entry.offboardedAt; delete entry.offboardedBy;
     if (name) entry.name=name;

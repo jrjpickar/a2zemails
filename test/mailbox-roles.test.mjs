@@ -107,6 +107,15 @@ test('hosted handler switches mailboxes by role and keeps admin actions on the s
  assert.equal(team.users.find(user=>user.email==='hire@a2z.example').addedBy,senior,'recorded as the actor');
  assert.equal(team.users.find(user=>user.email===admin).role,'admin');
  assert.equal((await call('team',{token:seniorToken,body:{op:'offboard',email:admin}})).status,400,'admins are env managed');
+ assert.equal((await call('team',{token:adminToken,body:{op:'promote-admin',email:crew}})).status,403,'admins cannot promote users');
+ assert.equal((await call('team',{token:seniorToken,body:{op:'promote-admin',email:crew}})).status,200);
+ assert.equal((await call('team',{token:crewToken})).status,403,'promoted admins cannot manage team access');
+ const promoted=await (await call('mail',{token:crewToken})).json();
+ assert.equal(promoted.profile.role,'admin');
+ assert.equal(promoted.profile.admin,false,'senior privileges remain env only');
+ assert.equal((await call('mail',{token:crewToken,mailbox:admin})).status,200,'promoted admins can open non-senior mailboxes');
+ assert.equal((await call('mail',{token:crewToken,mailbox:otherSenior})).status,403,'promoted admins cannot open senior mailboxes');
+ assert.equal((await call('team',{token:seniorToken,body:{op:'promote-senior',email:admin}})).status,400,'senior promotion is unavailable in the app');
 });
 
 test('MCP lists mailboxes by role and runs tools on a requested mailbox', async () => {
@@ -155,4 +164,34 @@ test('moving mail out of Spam tags it NotJunk for the server filter', async () =
  const mailbox=createIonosMailbox(ionosConfig({A2Z_MODE:'live',A2Z_ENABLE_LIVE:'true',IONOS_EMAIL:crew,IONOS_PASSWORD:'fixture-only'}),{Imap:FakeImap,transport:()=>({})});
  assert.deepEqual(await mailbox.update({id:'Junk:5:9',action:'move',destination:'Inbox'}),{ok:true});
  assert.deepEqual(calls,['remove:$Junk,Junk','add:$NotJunk,NotJunk','move:INBOX']);
+});
+
+
+test('user promotion persists as admin while senior roles stay environment-only', async () => {
+ const store=memoryStore();
+ const directory=teamDirectory(env,{storeFactory:()=>store,ttl:0});
+ await assert.rejects(directory.update(admin,{op:'promote-admin',email:crew}),/Only a senior admin/);
+ await assert.rejects(directory.update(crew,{op:'promote-admin',email:crew}),/Only a senior admin/);
+ await assert.rejects(directory.update(senior,{op:'promote-admin',email:admin}),/active user/);
+ await assert.rejects(directory.update(senior,{op:'promote-admin',email:'missing@a2z.example'}),/active user/);
+ await directory.update(senior,{op:'offboard',email:field});
+ await assert.rejects(directory.update(senior,{op:'promote-admin',email:field}),/active user/);
+ await directory.update(senior,{op:'promote-admin',email:crew});
+ const fresh=teamDirectory(env,{storeFactory:()=>store,ttl:0});
+ assert.equal((await fresh.access(crew)).role,'admin');
+ assert.equal((await fresh.access(crew)).admin,false);
+ assert.equal((await fresh.list()).find(user=>user.email===crew).role,'admin');
+ await assert.rejects(resolveMailboxSwitch(env,fresh,{email:crew,password:'own'},senior),error=>error.status===403);
+ assert.equal((await resolveMailboxSwitch(env,fresh,{email:crew,password:'own'},admin)).email,admin);
+ assert.equal((await switchableMailboxes(env,fresh,crew)).some(user=>user.role==='senior'),false);
+ await assert.rejects(fresh.update(crew,{op:'promote-admin',email:field}),/Only a senior admin/);
+ await assert.rejects(fresh.update(senior,{op:'promote-senior',email:crew}),/Unknown team action/);
+ // Even a legacy senior value in stored data must never grant senior permissions.
+ const raw=await store.get();
+ raw.users[crew].role='senior';
+ await store.setJSON('directory',raw);
+ const envOnly=teamDirectory(env,{storeFactory:()=>store,ttl:0});
+ assert.equal((await envOnly.access(crew)).role,'user');
+ assert.equal((await envOnly.access(crew)).admin,false);
+ assert.equal((await envOnly.access(senior)).role,'senior');
 });

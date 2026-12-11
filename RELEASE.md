@@ -28,3 +28,16 @@ Both folders hold only the changed files, same paths as the repos.
 2. Netlify env: MCP_MAIL_DRAFT_TOKEN (32+ chars, same token the Inbox accepts) must exist in production or Draft Email answers 503.
 3. Jose second (merge to main reaches the VM, shared with LCP). TTS branch left out.
 Rollback: redeploy the previous Netlify deploy; revert the Jose merge commit.
+
+
+## 2026-12-11 — Forwarding, user promotion and duplicate lookup
+
+Baseline: `/Users/imac/Downloads/a2zemails-main (1).zip`, archive revision `58b3be64d7f236e14d1d2a78822ee301ffb643c3`, archive timestamp 2026-12-10 09:13 (ZIP timezone unspecified).
+
+- Forwarding preserves original HTML, head styles, body attributes, links and available embedded images. Compose shows a protected original-message preview. The server reads the source from the authenticated mailbox; saved drafts keep its reference. Plain-text originals keep the text fallback. Already flattened emails cannot recover missing layout or images.
+- Senior admins can choose **Team access → Make admin** for an active regular user. Admin promotions persist in the team directory with actor and timestamp. Promoted admins can open non-senior mailboxes but cannot manage team access or access senior mailboxes. Senior admins are configured only through SENIOR_ADMIN_EMAILS / SENIOR_ADMIN_EMAIL; no in-app senior promotion is available. No data migration is required.
+- Create New Lead checks the original query plus up to three normalized/street/project variants through the existing authorized Desk endpoint. Results merge and rank up to 20 matches. Broad building matches remain distinct from exact address/company matches. Partial failures are shown, stale responses are ignored, and changed search fields clear previous confirmation.
+
+Deploy: apply the changed-file ZIP at the repository root, install with the existing lockfile, then run the existing build/deploy process. No production deployment was performed. Verify one rich forward, a user-to-admin promotion, and the Desk duplicate check after deployment. The Desk service remains responsible for its underlying matching and final booking validation.
+
+Local validation: 156 tests, 147 passed, 9 skipped (optional jsdom unavailable), 0 failed. TypeScript and Vite production build passed. Forwarding tests cover actual MIME, sender HTML and CID image bytes, trailing whitespace, image-only mail, missing/changed sources and plain-text fallback. Role tests cover route permissions, persistence and mailbox protection. Duplicate tests cover query variants, merged reasons, failure and denial handling. Live services and browser layout were not tested.

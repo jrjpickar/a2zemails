@@ -75,8 +75,9 @@ export function createEmailMcp(env,{makeMailbox=createIonosMailbox,mailbox:resol
      const actor = env.MCP_IONOS_EMAIL?.trim().toLowerCase();
      if (!actor) return respond({content:[{type:'text',text:'Set MCP_IONOS_EMAIL to give the MCP server a mailbox.'}],isError:true,structuredContent:{error:'mailbox_not_configured'}});
      try {
-      const role = roleOf(env,actor);
-      const mailboxes = role==='user'?[{email:actor,name:actor,role,self:true,ready:true}]:await switchableMailboxes(env,directoryFactory(env),actor);
+      const directory=directoryFactory(env);
+      const role = (await directory.access(actor)).role||roleOf(env,actor);
+      const mailboxes = role==='user'?[{email:actor,name:actor,role,self:true,ready:true}]:await switchableMailboxes(env,directory,actor);
       const result = {actor,role,mailboxes};
       return respond({content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result});
      } catch {

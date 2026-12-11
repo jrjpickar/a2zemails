@@ -3,10 +3,10 @@ import {X} from 'lucide-react';
 
 export type TeamUser={
  email:string;name:string;customName:string;status:'active'|'offboarded';admin:boolean;role?:'senior'|'admin'|'user';envListed:boolean;
- addedAt:string|null;addedBy:string|null;offboardedAt:string|null;offboardedBy:string|null;revokedAt:number|null;
+ roleUpdatedAt?:string|null;roleUpdatedBy?:string|null;addedAt:string|null;addedBy:string|null;offboardedAt:string|null;offboardedBy:string|null;revokedAt:number|null;
  ghlSaved:boolean;ghlEnv:boolean;
 };
-type Op='onboard'|'offboard'|'revoke'|'rename'|'set-ghl-password'|'clear-ghl-password';
+type Op='promote-admin'|'onboard'|'offboard'|'revoke'|'rename'|'set-ghl-password'|'clear-ghl-password';
 type Request=(path:string,body?:object)=>Promise<{users:TeamUser[]}>;
 
 const shortDate=(value:string|number|null)=>value?new Date(value).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}):'';
@@ -94,7 +94,8 @@ export function TeamAccess({request,self,onClose,onChanged,embedded=false}:{requ
      </form>:<><div><b>{user.name}{user.admin?' · Senior admin':user.role==='admin'?' · Admin':''}</b><small>{user.email}</small>
       <small>{user.status==='offboarded'
        ?'Offboarded '+shortDate(user.offboardedAt)+(user.offboardedBy?' by '+user.offboardedBy:'')
-       :user.addedAt?'Added '+shortDate(user.addedAt)+(user.addedBy?' by '+user.addedBy:''):user.admin?'Set by SENIOR_ADMIN_EMAILS':user.role==='admin'?'Set by ADMIN_EMAILS':'Listed in IONOS_ALLOWED_MAILBOXES'}</small>
+       :user.addedAt?'Added '+shortDate(user.addedAt)+(user.addedBy?' by '+user.addedBy:''):user.admin?'Set by SENIOR_ADMIN_EMAILS':user.role==='admin'?user.roleUpdatedAt?'Appointed in Team access':'Set by ADMIN_EMAILS':'Listed in IONOS_ALLOWED_MAILBOXES'}</small>
+      {user.roleUpdatedAt&&<small>Promoted to admin {shortDate(user.roleUpdatedAt)}{user.roleUpdatedBy?' by '+user.roleUpdatedBy:''}</small>}
       {user.status==='active'&&<small>HighLevel sign-in: {user.ghlSaved?'On (password saved here)':user.ghlEnv?'On (from GHL_IONOS_MAILBOX_PASSWORDS)':'Off'}</small>}</div>
      {ghlEditing===user.email&&<form className="team-rename" onSubmit={event=>void saveGhl(event,user.email)}>
       <label>IONOS mailbox password for {user.email}<input name="password" type="password" autoFocus required maxLength={1024} autoComplete="new-password" disabled={Boolean(busy)}/></label>
@@ -103,6 +104,7 @@ export function TeamAccess({request,self,onClose,onChanged,embedded=false}:{requ
        <button type="button" className="project-tag" disabled={Boolean(busy)} onClick={()=>setGhlEditing('')}>Cancel</button></div>
      </form>}
      <div className="team-actions">
+      {user.status==='active'&&user.role==='user'&&<button type="button" className="project-tag" disabled={Boolean(busy)} onClick={()=>void run('promote-admin',user.email)}>{busy==='promote-admin:'+user.email?'Promoting…':'Make admin'}</button>}
       <button type="button" className="project-tag" disabled={Boolean(busy)} onClick={()=>setEditing({email:user.email,name:user.customName})}>Rename</button>
       {user.status==='active'&&<button type="button" className="project-tag" disabled={Boolean(busy)}
        onClick={()=>setGhlEditing(ghlEditing===user.email?'':user.email)}>{user.ghlSaved?'Change HighLevel password':'Set HighLevel password'}</button>}

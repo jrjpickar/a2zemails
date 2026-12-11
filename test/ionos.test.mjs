@@ -509,7 +509,8 @@ test('saved drafts keep attachments and signatures under the authenticated mailb
  const second=mailboxPreferences('two@example.com',store);
  const id='0d8bac5c-d3f4-4fa5-ad0b-e967daee3afd';
  const attachments=[{name:'plans.txt',data:Buffer.from('test plans').toString('base64')}];
- await first.saveDraft({id,to:'gc@example.com',cc:'',subject:'Revised plans',body:'Draft message',attachments,identity:'two@example.com'});
+ await first.saveDraft({id,to:'gc@example.com',cc:'',subject:'Revised plans',body:'Draft message',attachments,identity:'two@example.com',forwardedMessage:{messageId:'INBOX:22:4',text:'Original'}});
+ assert.deepEqual((await first.loadDraft(id)).forwardedMessage,{messageId:'INBOX:22:4',text:'Original'});
  const {createMailFeedHandler}=await import('../netlify/functions/mail-feed.mjs');
  const draftToken='fixture-mail-draft-token-at-least-32-characters';
  const readToken='fixture-mail-read-token-at-least-32-characters';
@@ -946,4 +947,49 @@ test('a proposal draft goes to the requested mailbox only when it is allowed and
  assert.equal((await send('3269fce3-ae54-4d08-bd4c-618f4828ea13','three@example.com')).status,403,'offboarded');
  assert.equal((await send('4269fce3-ae54-4d08-bd4c-618f4828ea13','stranger@example.org')).status,403,'not in the directory');
  assert.equal((await send('5269fce3-ae54-4d08-bd4c-618f4828ea13','not an email')).status,400);
+});
+
+
+test('forward MIME keeps sender tables, styles, links, inline images and the text alternative', async () => {
+ const {default:nodemailer}=await import('nodemailer');
+ const {simpleParser}=await import('mailparser');
+ const stream=nodemailer.createTransport({streamTransport:true,buffer:true});
+ let mime, sent;
+ class NoSentFolder {async connect(){} async list(){return [];} close(){}}
+ const mailbox=createIonosMailbox(ionosConfig(env),{Imap:NoSentFolder,transport:()=>({async sendMail(message){
+  sent=message; const result=await stream.sendMail(message);mime=result.message;return result;
+ }})});
+ const text='Hello, café!\nProject details';
+ const image=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+ mailbox.body=async id=>{
+  assert.equal(id,'INBOX:22:4');
+  return {body:text+'\n\n',truncated:false,html:'<!doctype html><html><head><style>.bid{color:red}</style></head><body bgcolor="#ffffff"><table class="bid"><tr><td>Hello, café!</td></tr></table><a href="https://example.test/plans">Plans</a><img src="cid:logo@test"></body></html>',images:{'logo@test':'data:image/gif;base64,'+image.toString('base64')}};
+ };
+ const body='See below <thanks>\n\nFrom: builder@example.test\n'+text+'\n\nMy signature';
+ const input={id:'out-12345678-1234-1234-1234-123456789012',to:'recipient@example.test',subject:'Fwd: Plans',body,forwardedMessage:{messageId:'INBOX:22:4',text}};
+ await mailbox.send(input);
+ const parsed=await simpleParser(mime,{skipImageLinks:true});
+ assert.equal(parsed.text.replace(/\r\n/g,'\n'),body);
+ assert.match(parsed.html,/<table class="bid">/);
+ assert.match(parsed.html,/<style>\.bid\{color:red\}<\/style>/);
+ assert.match(parsed.html,/<body bgcolor="#ffffff">/);
+ assert.match(parsed.html,/See below &lt;thanks&gt;/);
+ assert.match(parsed.html,/https:\/\/example.test\/plans/);
+ assert.match(parsed.html,/My signature/);
+ assert.equal(parsed.attachments.length,1);
+ assert.deepEqual(parsed.attachments[0].content,image);
+ assert.match(sent.html,new RegExp('cid:'+sent.attachments[0].cid.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+ mailbox.body=async()=>null;
+ await assert.rejects(mailbox.send(input),/original email changed or is unavailable/i);
+ mailbox.body=async()=>({body:text,truncated:true,html:'<b>partial</b>'});
+ await assert.rejects(mailbox.send(input),/original email changed or is unavailable/i);
+ mailbox.body=async()=>({body:'changed',truncated:false});
+ await assert.rejects(mailbox.send(input),/original email changed or is unavailable/i);
+ mailbox.body=async()=>({body:text,truncated:false});
+ await mailbox.send(input);
+ assert.doesNotMatch(sent.html,/<table/,'plain-text originals use the text fallback');
+ mailbox.body=async()=>({body:'',truncated:false,html:'<img src="https://example.test/invitation.png" alt="Invitation">'});
+ await mailbox.send({...input,body:'Forwarded message\n[Original email]',forwardedMessage:{messageId:'INBOX:22:4',text:'[Original email]'}});
+ assert.match(sent.html,/<img src="https:\/\/example.test\/invitation.png"/,'image-only messages keep HTML too');
+ await assert.rejects(mailbox.send({...input,forwardedMessage:{messageId:'invalid',text}}),/Invalid forwarded message/);
 });

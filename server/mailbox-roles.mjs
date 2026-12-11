@@ -55,10 +55,11 @@ export async function storedMailboxPassword(env,directory,email) {
 export async function switchableMailboxes(env,directory,actor) {
  const self = clean(actor);
  const passwords = envPasswords(env);
+ const actorRole=(await directory.access(self)).role||roleOf(env,self);
  const users = await directory.list();
  return users
-  .filter(user=>user.status==='active'&&canOpenMailbox(env,self,user.email))
-  .map(user=>({email:user.email,name:user.name,role:roleOf(env,user.email),self:user.email===self,
+  .filter(user=>user.status==='active'&&(user.email===self||actorRole==='senior'||(actorRole==='admin'&&(user.role||roleOf(env,user.email))!=='senior')))
+  .map(user=>({email:user.email,name:user.name,role:user.role||roleOf(env,user.email),self:user.email===self,
    ready:user.email===self||Boolean(user.ghlSaved||passwords.has(user.email))}))
   .sort((a,b)=>Number(b.self)-Number(a.self)||a.name.localeCompare(b.name));
 }
@@ -73,8 +74,10 @@ export async function resolveMailboxSwitch(env,directory,actorLogin,requested) {
  const target = clean(requested);
  if (!target || target===clean(actorLogin.email)) return actorLogin;
  if (!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/u.test(target) || target.length>254) throw new MailboxSwitchError('Choose a full mailbox address.',400);
- if (!canOpenMailbox(env,actorLogin.email,target)) throw new MailboxSwitchError('You do not have access to that mailbox.',403);
- const access = await directory.access(target);
+ const [actorAccess,access]=await Promise.all([directory.access(actorLogin.email),directory.access(target)]);
+ const actorRole=actorAccess.role||roleOf(env,actorLogin.email);
+ const targetRole=access.role||roleOf(env,target);
+ if (actorRole!=='senior' && !(actorRole==='admin'&&targetRole!=='senior')) throw new MailboxSwitchError('You do not have access to that mailbox.',403);
  if (!access.allowed) throw new MailboxSwitchError('That mailbox is not active in Team access.',403);
  const password = await storedMailboxPassword(env,directory,target);
  if (!password) throw new MailboxSwitchError('Save this mailbox password in Team access before switching to it.',409);

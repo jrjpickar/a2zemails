@@ -153,8 +153,10 @@ test('Create New Lead asks the Estimating Desk for possible duplicates',async ()
  assert.equal(calls[0].options.headers.Authorization,'Bearer '+'x'.repeat(32));
  assert.deepEqual(JSON.parse(calls[0].options.body),{requestedBy:'est@a2z.test',locationId:'loc',address:'9 Oak Ave',companyName:'Oak Builders',projectName:''});
  assert.equal(calls.every(call=>!call.url.includes('leadconnectorhq')),true,'no direct GHL read');
+ const checkedCalls=calls.length;
+ assert.ok(checkedCalls>1,'search includes normalized address and company');
  assert.deepEqual((await findLeadDuplicates({email:'est@a2z.test',input:{companyName:'Oak'},env,fetcher})).matches,[]);
- assert.equal(calls.length,1,'nothing to check without an address or project name');
+ assert.equal(calls.length,checkedCalls,'nothing to check without an address or project name');
  reply=()=>Response.json({error:'down'},{status:503});
  assert.equal((await findLeadDuplicates({email:'est@a2z.test',input:{address:'9 Oak Ave'},env,fetcher})).status,502,'a failed check is not "no duplicates"');
  reply=()=>Response.json({error:'no'},{status:403});

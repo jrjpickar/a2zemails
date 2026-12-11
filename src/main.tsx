@@ -37,7 +37,7 @@ type Message={id:string;older?:boolean;delivery?:Delivery;temperature?:Temperatu
 type Upload={name:string;data:string;size?:number};
 type StagedUpload={id:string;name:string;size:number};
 type SavedDraft={id:string;to:string;subject:string;updatedAt:string};
-type Draft={id:string;to:string;cc:string;bcc?:string;subject:string;body:string;files:string[];thread?:string;parent?:Pick<Message,'project'|'headers'>;identity:string;includeSignature?:boolean;attachments?:Upload[];stagedAttachments?:StagedUpload[];forwardedAttachments?:ForwardedAttachment[];largeFiles?:LargeFile[]};
+type Draft={forwardedMessage?:{messageId:string;text:string};id:string;to:string;cc:string;bcc?:string;subject:string;body:string;files:string[];thread?:string;parent?:Pick<Message,'project'|'headers'>;identity:string;includeSignature?:boolean;attachments?:Upload[];stagedAttachments?:StagedUpload[];forwardedAttachments?:ForwardedAttachment[];largeFiles?:LargeFile[]};
 function draftHasContent(draft:Draft) {
  return Boolean(draft.to||draft.cc||draft.bcc||draft.subject||draft.body||draft.files.length||
   draft.attachments?.length||draft.stagedAttachments?.length||draft.forwardedAttachments?.length||draft.largeFiles?.length);
@@ -773,6 +773,13 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   return message.needsBody||Boolean(liveToken&&/:(?:\d+):(?:\d+)$/.test(message.id)&&inlineImageReferences(message.body).length);
  }
 
+ useEffect(()=>{
+  const source=draft?.forwardedMessage;
+  if (liveToken&&source) void loadBody({id:source.messageId} as Message).catch(()=>{});
+ },[draft?.forwardedMessage?.messageId,liveToken]);
+ const preservedForward=Boolean(draft?.forwardedMessage&&draft.body.endsWith(draft.forwardedMessage.text));
+ const forwardPreview=draft?.forwardedMessage?bodies[draft.forwardedMessage.messageId]:undefined;
+
  function renderBody(message:Message) {
   const result=bodies[message.id];
   if (!needsReaderBody(message)) return <div className="body"><MessageText body={message.body}/>{message.sentSignatureImage&&<img className="signature-logo" src={message.sentSignatureImage} alt="Email signature"/>}</div>;
@@ -839,7 +846,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  }
  function start(mode='new',m?:Message,prefill?:string){
   if(compose||(liveToken&&!account))return;
-  if (mode==='Forward' && m && needsReaderBody(m)) {
+  if (mode==='Forward' && m && liveToken) {
    const result=bodies[m.id];
    if (!result || 'error' in result) {
     void loadBody(m).catch(()=>{});
@@ -850,9 +857,9 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
     setToast('Open this message in IONOS Webmail to forward the complete text.');
     return;
    }
-   m={...m,body:result.body,attachments:result.attachments||m.attachments};
+   m={...m,body:result.body.trimEnd()||(result.html?'[Original email]':''),attachments:result.attachments||m.attachments};
   }
-  const d:Draft={id:crypto.randomUUID(),to:m&&mode!=='Forward'?m.from:'',cc:mode==='Reply all'&&m?[m.to,m.cc].join(', ').split(',').map(s=>s.trim()).filter(s=>s&&!senderIdentities.includes(s)&&s!==m.from).join(', '):'',subject:m?(mode==='Forward'?'Fwd: ':'Re: ')+m.subject.replace(/^(Re: |Fwd: )+/i,''):'',body:prefill!==undefined?prefill:mode==='Forward'&&m?'\n\n---------- Forwarded message ----------\nFrom: '+m.from+'\nSubject: '+m.subject+'\n\n'+m.body:'',files:!liveToken&&mode==='Forward'&&m?[...m.files]:[],forwardedAttachments:liveToken&&mode==='Forward'&&m?m.attachments?.map(file=>({messageId:m.id,part:file.part,name:file.name})):undefined,thread:mode==='Forward'?undefined:m?.thread,parent:mode==='Forward'||!m?undefined:{headers:m.headers,project:m.project},identity:account||demo,includeSignature:true};
+  const d:Draft={id:crypto.randomUUID(),to:m&&mode!=='Forward'?m.from:'',cc:mode==='Reply all'&&m?[m.to,m.cc].join(', ').split(',').map(s=>s.trim()).filter(s=>s&&!senderIdentities.includes(s)&&s!==m.from).join(', '):'',subject:m?(mode==='Forward'?'Fwd: ':'Re: ')+m.subject.replace(/^(Re: |Fwd: )+/i,''):'',body:prefill!==undefined?prefill:mode==='Forward'&&m?'\n\n---------- Forwarded message ----------\nFrom: '+m.from+'\nSubject: '+m.subject+'\n\n'+m.body:'',forwardedMessage:liveToken&&mode==='Forward'&&m&&m.body?{messageId:m.id,text:m.body}:undefined,files:!liveToken&&mode==='Forward'&&m?[...m.files]:[],forwardedAttachments:liveToken&&mode==='Forward'&&m?m.attachments?.map(file=>({messageId:m.id,part:file.part,name:file.name})):undefined,thread:mode==='Forward'?undefined:m?.thread,parent:mode==='Forward'||!m?undefined:{headers:m.headers,project:m.project},identity:account||demo,includeSignature:true};
   setDraftSaveState('');
   setDraggingFiles(false);
   setState(s=>({...s,drafts:[...s.drafts,d]}));setCompose(d.id);setMenu('');
@@ -1063,7 +1070,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
    setSending(true);
    try {
     await autoSave.current;
-    const result=await liveRequest('send',{to:draft.to,cc:draft.cc,bcc:draft.bcc,subject:draft.subject,body,references,id,attachments:draft.attachments,stagedAttachments:draft.stagedAttachments,forwardedAttachments:draft.forwardedAttachments,largeFiles:draft.largeFiles,signatureImage:sentSignatureImage,savedDraft:hosted});
+    const result=await liveRequest('send',{to:draft.to,cc:draft.cc,bcc:draft.bcc,subject:draft.subject,body,references,id,forwardedMessage:draft.forwardedMessage&&draft.body.endsWith(draft.forwardedMessage.text)?draft.forwardedMessage:undefined,attachments:draft.attachments,stagedAttachments:draft.stagedAttachments,forwardedAttachments:draft.forwardedAttachments,largeFiles:draft.largeFiles,signatureImage:sentSignatureImage,savedDraft:hosted});
     messageId=result.messageId;
     rejected=result.rejected;
     accepted=result.accepted||[];
@@ -1358,7 +1365,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
      const translate=aiPrompt.match(/^translate(?: (?:it|this))? (?:to|into) (.+)$/i);void aiWrite(translate?'translate':'write',translate?translate[1]:aiPrompt);}}}/>
    <button type="button" className="send" disabled={!aiPrompt.trim()||!!aiWriting} onClick={()=>{const translate=aiPrompt.match(/^translate(?: (?:it|this))? (?:to|into) (.+)$/i);void aiWrite(translate?'translate':'write',translate?translate[1]:aiPrompt);}}>{aiWriting==='write'||aiWriting==='translate'?'Writing…':'Create'}</button>
   </div>}
- </div>}<textarea aria-label="Message body" placeholder="Write your message…" value={draft.body} onChange={e=>edit({body:e.target.value})}/><div className="signature"><label><input type="checkbox" checked={draft.includeSignature!==false} onChange={e=>edit({includeSignature:e.target.checked})}/> Include signature</label><div>{draftSignature(draft)}{draft.includeSignature!==false&&state.signatureImages?.[draft.identity]&&<img className="signature-logo" alt="Signature" src={state.signatureImages[draft.identity]}/>}</div><button type="button" className="project-tag" disabled={sending||saving} onClick={openSignatures}>Edit signature</button></div>
+ </div>}<textarea aria-label="Message body" placeholder="Write your message…" value={preservedForward?draft.body.slice(0,-draft.forwardedMessage!.text.length):draft.body} onChange={e=>edit({body:e.target.value+(preservedForward?draft.forwardedMessage!.text:'')})}/>{preservedForward&&<section className="forward-preview" aria-label="Forwarded message"><small>Original message</small>{forwardPreview&&'body' in forwardPreview?forwardPreview.html?<RichMail html={forwardPreview.html} images={forwardPreview.images} dark={theme==='dark'}/>:<MessageText body={forwardPreview.body} images={forwardPreview.images}/>:<p role="status">{forwardPreview&&'error' in forwardPreview?forwardPreview.error:'Loading original message…'}</p>}</section>}<div className="signature"><label><input type="checkbox" checked={draft.includeSignature!==false} onChange={e=>edit({includeSignature:e.target.checked})}/> Include signature</label><div>{draftSignature(draft)}{draft.includeSignature!==false&&state.signatureImages?.[draft.identity]&&<img className="signature-logo" alt="Signature" src={state.signatureImages[draft.identity]}/>}</div><button type="button" className="project-tag" disabled={sending||saving} onClick={openSignatures}>Edit signature</button></div>
  {draft.files.length>0||draft.largeFiles?.length||draft.forwardedAttachments?.length||draft.stagedAttachments?.length||draft.attachments?.length?
   <div className="chips draft-attachment-list" aria-label="Draft attachments">
    {draft.files.map((name,index)=>renderDraftFile('sample:'+index,name,()=>setPreview(name),()=>edit({files:draft.files.filter((_,i)=>i!==index)})))}
