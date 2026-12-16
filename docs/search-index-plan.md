@@ -1,6 +1,12 @@
 # Search index plan
 
-Status: built locally on `feat/large-file-75gb`. Not deployed, not run against a real mailbox.
+Status: SQL archive Search built and validated locally with 40,050 messages. Not deployed or run against a real mailbox. Earlier implementation notes are preserved below.
+
+## Current archive Search follow-up
+
+Inbox Search now uses normalized PostgreSQL rows with indexed predicates and keyset pagination when `MAIL_INDEX_DATABASE_URL` is set. The old 15,000-message/20-folder limits below describe the retained intelligence cache, not the new archive Search path. Scheduled archive sync has bounded pages and resumable cursors, with no total row/folder cap. Stale, incomplete and failed index searches use live IONOS fallback and record senior-admin health alerts. See [current setup and validation](supabase-email.md).
+
+The remaining sections preserve the earlier implementation history.
 
 ## What was built
 - Phase 1: `mail-index-search` action (`server/index-search.mjs`). The browser asks the index first, shows hits at once, then runs the live IMAP scan and merges by message id. A status line shows indexed message count and folders fully indexed.
@@ -8,6 +14,10 @@ Status: built locally on `feat/large-file-75gb`. Not deployed, not run against a
 - Phase 2: index cap raised to 15,000 rows per folder; hourly `index-sync-scheduled` queues `index-sync-background`, which backfills every active mailbox with a saved password (Team access, `GHL_IONOS_MAILBOX_PASSWORDS`, or the MCP mailbox) until each folder is complete. Uses the existing `BID_DRY_RUN_TOKEN`.
 - Phase 3: accent and case folding, `-term` negation, Bcc in `to:`, and `project:` that matches the project name, id, GC and aliases on both the browser and IMAP side.
 - Decision: body text stays at the existing 1,200-character preview in the index. Storing 8,000 characters would make the Ask AI path load tens of MB per folder. Full-body matching comes from the live IMAP scan.
+
+## Supabase storage follow-up
+
+The index now supports server-only `MAIL_INDEX_DATABASE_URL`; otherwise it uses Blobs. See [setup and limits](supabase-email.md). PostgreSQL stores the existing folder JSON index; matching still runs in code. Capped folders are incomplete coverage, not fully indexed. Sent Bcc extraction, date-filter validation and timestamp sorting have regression coverage. Existing Sent rows need rebuild to recover old Bcc.
 
 ## Original plan
 

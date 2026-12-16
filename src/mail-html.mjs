@@ -104,16 +104,65 @@ function replaceInlineCidText(root,images) {
   let cursor=0;
   for (const {start,end,cid} of references) {
    fragment.append(node.data.slice(cursor,start));
-   const image=doc.createElement('img');
    const url=embeddedImageUrl(images,cid);
-   image.setAttribute('alt',url?'Embedded image':'[Image unavailable]');
-   if (url) image.setAttribute('src',url);
-   fragment.append(image);
+   if (url) {
+    const image=doc.createElement('img');
+    image.setAttribute('alt','Embedded image');
+    image.setAttribute('src',url);
+    fragment.append(image);
+   } else {
+    const placeholder=doc.createElement('span');
+    placeholder.textContent='[Image unavailable]';
+    fragment.append(placeholder);
+   }
    cursor=end;
   }
   fragment.append(node.data.slice(cursor));
   node.replaceWith(fragment);
  }
+}
+
+// Repair HTML generated from quoted plaintext without flattening authored mail layouts.
+function normalizePlainQuotes(body) {
+ if (body.parentElement?.querySelector('head style')) return;
+ const allowed=new Set(['DIV','P','SPAN','A','B','STRONG','I','EM','U','BR','PRE','BLOCKQUOTE','IMG','HR']);
+ for (const element of body.querySelectorAll('*')) {
+  if (!allowed.has(element.tagName)) return;
+  if (['class','align','bgcolor','background'].some(name=>element.hasAttribute(name))) return;
+  const declarations=(element.getAttribute('style')||'').split(';').filter(value=>value.trim());
+  if (declarations.some(value=>!/^\s*(?:font(?:-[a-z-]+)?|line-height|color|text-decoration)\s*:/i.test(value))) return;
+ }
+ const nodes=[];
+ const walker=body.ownerDocument.createTreeWalker(body,4);
+ while (walker.nextNode()) nodes.push(walker.currentNode);
+ const atBoundary=node=>{
+  for (let item=node;item&&item!==body;item=item.parentNode) {
+   let previous=item.previousSibling;
+   while (previous&&previous.nodeType===3&&!previous.data.trim()) previous=previous.previousSibling;
+   if (previous) return previous.nodeType===1&&['BR','DIV','P','PRE','BLOCKQUOTE','HR'].includes(previous.tagName);
+   if (['DIV','P','PRE','BLOCKQUOTE'].includes(item.parentNode?.tagName)) return true;
+  }
+  return true;
+ };
+ const prefix=/^[ \t\u00a0]*>(?:[ \t\u00a0]*>)*[ \t\u00a0]?/;
+ const quoted=nodes.map(node=>({node,firstLineBoundary:atBoundary(node),lines:node.data.split('\n')}));
+ const quoteCount=quoted.reduce((total,{firstLineBoundary,lines})=>total+lines.filter((line,index)=>(index>0||firstLineBoundary)&&prefix.test(line)).length,0);
+ if (quoteCount<2||quoteCount<6&&!/\b(?:from|subject)\s*:|forwarded message/i.test(body.textContent)) return;
+ for (const {node,firstLineBoundary,lines} of quoted) {
+  if (!lines.some((line,index)=>(index>0||firstLineBoundary)&&prefix.test(line))) continue;
+  node.data=lines.map((line,index)=>index>0||firstLineBoundary?line.replace(prefix,''):line).join('\n').replace(/\n(?:[ \t\u00a0]*\n){2,}/g,'\n\n');
+  const parent=node.parentElement;
+  if (!node.data.trim()&&['P','DIV'].includes(parent.tagName)&&!parent.textContent.trim()&&!parent.querySelector('img,a,hr')) parent.remove();
+ }
+ for (const parent of [body,...body.querySelectorAll('*')]) {
+  let breaks=0;
+  for (const child of [...parent.childNodes]) {
+   if (child.nodeType===3&&!child.data.trim()) continue;
+   if (child.nodeType===1&&child.tagName==='BR') {if (++breaks>2) child.remove();}
+   else breaks=0;
+  }
+ }
+
 }
 
 /**
@@ -152,6 +201,7 @@ export function buildMailDocument(html,{purify,images,remoteImages=false,dark=fa
  for (const element of root.querySelectorAll('[style]')) hasRemote||=remoteCss.test(element.getAttribute('style')||'');
 
  replaceInlineCidText(body,images);
+ normalizePlainQuotes(body);
 
  for (const link of root.querySelectorAll('a[href],area[href]')) {
   const href=link.getAttribute('href')||'';

@@ -9,6 +9,7 @@ import {LayoutDashboard,ClipboardList,FolderKanban,Calculator,FileQuestion,HardH
 import {categories,projects,seed,classify,matchProject,searchMail,initialState,threadFor,rowActions,appendSignature,dashboardQueues} from './model.mjs';
 import {deskLeadFields} from './desk-lead.mjs';
 import {NewLeadDialog,type LeadFields} from './new-lead-form';
+import {useItbMailboxes,ItbMailboxLabel} from './itb-mailboxes';
 import {RichMail,type MailBody} from './rich-mail';
 import {uploadLargeFile,LARGE_UPLOAD_LIMIT,type LargeFile} from './large-upload';
 import {AttachmentPreview,type AttachmentSource,type MailAttachment,type ForwardedAttachment} from './attachment-preview';
@@ -147,6 +148,8 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   const result=await hostedRequest('contacts',{query,purpose:'lead'},liveToken,signal);
   return result.contacts;
  },[liveToken]);
+ const loadLeadOptions=React.useCallback((signal:AbortSignal)=>hostedRequest('lead-options',undefined,liveToken,signal),[liveToken]);
+ const loadItbMailboxes=React.useCallback((ids:string[],signal:AbortSignal)=>hostedRequest('itb-mailboxes',{ids},liveToken,signal),[liveToken]);
  async function liveRequest(path:string, body?:object, signal?:AbortSignal) {
   if (!onSignOut) return localRequest(path,body,signal);
   try { return await hostedRequest(path,body,liveToken,signal); }
@@ -196,6 +199,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  },[theme]);
 
  const [mailSearch,setMailSearch]=useState<{query:string;mail:Message[];next:SearchCursor[]}>({query:'',mail:[],next:[]});
+ const [archivePage,setArchivePage]=useState<{query:string;next:string|null}>({query:'',next:null});
  const [searchBusy,setSearchBusy]=useState(false);
  const [searchError,setSearchError]=useState('');
  const [indexNote,setIndexNote]=useState('');
@@ -538,6 +542,9 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   for (const item of localList) unique.set(item.id,item);
   return [...unique.values()].sort((a,b)=>b.date.localeCompare(a.date));
  },[localList,activeSearch,searchKey,mailSearch]);
+ const itbMailboxes=useItbMailboxes({enabled:!!liveToken&&hosted&&!!(profile?.admin||profile?.role==='admin'||profile?.role==='senior'),
+  contextKey:[profile?.actor?.email||account,account,profile?.role||'user'].join('|'),
+  ids:[...(row?.category==='Bid Invitations'?[row.id]:[]),...list.slice(0,limit).filter(message=>message.category==='Bid Invitations').map(message=>message.id)],load:loadItbMailboxes});
  const olderFolder=liveToken&&!activeSearch&&nav!=='Drafts'&&nav!=='Command Center'&&nav!=='Starred'?(currentSearchFolder||'Inbox'):'';
  const olderCursor=useMemo(()=>{
   if (!olderFolder) return null;
@@ -594,7 +601,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
    setToast(error instanceof Error?error.message:'Could not load older mail.');
   } finally {setOlderBusy(false);}
  }
- async function searchOlder(term:string,revision:number,positions?:SearchCursor[]) {
+ async function searchOlder(term:string,revision:number,positions?:SearchCursor[],indexCursor?:string) {
   searchAbort.current?.abort();
   const controller=new AbortController();
   searchAbort.current=controller;
@@ -611,21 +618,24 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   });
   try {
    // Indexed mail answers instantly. The live IONOS scan below then adds anything newer or not yet indexed.
-   if (!positions) {
+   if (!positions||indexCursor) {
     try {
-     const hit:{mail:Message[];coverage:{messages:number;complete:number;folders:number;lastSync:string|null}|null}=await liveRequest(
-      'mail-index-search',{query:term,scope},controller.signal);
+     const hit:{mail:Message[];next?:string|null;backend?:string;needsFallback?:boolean;reason?:string;coverage:{messages:number;complete:number;folders:number;lastSync:string|null}|null}=await liveRequest(
+      'mail-index-search',{query:term,scope,...(indexCursor?{cursor:indexCursor}:{})},controller.signal);
      if (revision!==searchRevision.current||controller.signal.aborted) return;
-     merge(hit.mail,[]);
+     merge(hit.mail,positions||[]);
+     setArchivePage({query:searchKey,next:hit.next||null});
      resultsSeen+=hit.mail.length;
+     if (indexCursor) setLimit(value=>value+hit.mail.length);
      const coverage=hit.coverage;
-     setIndexNote(coverage?'Indexed '+coverage.messages.toLocaleString()+' messages · '+coverage.complete+' of '+coverage.folders+' folders fully indexed.':'');
+     setIndexNote(coverage?'Indexed '+coverage.messages.toLocaleString()+' messages · '+coverage.complete+' of '+coverage.folders+' folders fully indexed.'+(hit.needsFallback?' Checking IONOS for missing coverage.':''):'');
+     if (hit.backend==='postgres'&&!hit.needsFallback) return;
     } catch(error) {
      if (revision!==searchRevision.current||controller.signal.aborted) return;
      setIndexNote('');
     }
    }
-   let cursor=positions;
+   let cursor=positions?.length?positions:undefined;
    for (let call=0;call<SEARCH_MAX_CALLS;call++) {
     const data:{mail:Message[];next:SearchCursor[];failed:string[];spans?:{path:string;span:number}[]}=await liveRequest(
      'mail-search',{query:term,scope,positions:cursor},controller.signal);
@@ -1190,6 +1200,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   const body = content && 'body' in content ? content.body : leadFor.body;
   const project = projects.find(row => row.id === leadFor.project)?.name;
   return <NewLeadDialog key={leadFor.id} initial={deskLeadFields(leadFor, body, project) as LeadFields}
+   signedInUser={{email:profile?.actor?.email||account,name:profile?.actor?.name||profile?.name||userName}} loadOptions={loadLeadOptions}
    onClose={()=>setLeadFor(undefined)}
    onSubmit={async lead=>{await liveRequest('lead-create',lead);}}
    lookupContacts={contactLookup?lookupLeadContacts:undefined}
@@ -1294,7 +1305,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  {mailboxIssue&&<div className="empty" role="alert">{mailboxIssue} <button type="button" className="project-tag" onClick={()=>void refreshMailbox()}>Retry mailbox</button></div>}
  {nav==='Drafts'&&!query?draftList.length?draftList.map(d=><button className="draft-row" key={d.id} disabled={saving} onClick={()=>reopenDraft(d.id)}><span className="tag rose">Draft</span><b>{d.subject||'(No subject)'}</b><span>{d.to||'No recipient'}</span></button>):<div className="empty">{draftSyncError||'No drafts yet.'}{draftSyncError&&<button className="project-tag" onClick={()=>void syncPreferences()}>Retry</button>}</div>:list.length?list.slice(0,limit).map((m,i)=><div key={m.id} className={'mail-row '+(m.id===currentRow?.id?'selected ':'')+(m.unread?'unread':'')}>
  <div className="row-side"><input type="checkbox" disabled={!!liveToken} aria-label={'Select '+m.subject} checked={marked.includes(m.id)} onChange={e=>setMarked(e.target.checked?[...marked,m.id]:marked.filter(x=>x!==m.id))}/><button className={'star '+(m.star?'starred':'')} disabled={!!liveToken&&m.id.startsWith('out-')} title={m.star?'Remove star':'Star message'} onClick={()=>change([m.id],{star:!m.star})}><Star size={14}/></button></div>
- <button className="row-content" onClick={()=>open(m)}><div className="row-top"><span className={'avatar mini '+avatarColors[i%5]}>{initials(m.name)}</span><b>{m.folder==='Sent'?'To: '+m.to:m.name}</b><MessageTimestamp value={m.date}/></div><strong>{m.subject}</strong><p>{m.body.replace(/\s+/g,' ')}</p><div className="row-foot">{tag(m)}{m.folder!=='Inbox'&&(m.folder==='Sent'&&liveToken?<span className={'tag delivery '+(deliveryLabels[m.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(m.delivery)}>{(deliveryLabels[m.delivery?.status||'sent']||deliveryLabels.sent)[0]}</span>:<span className="tag gray">{m.folder}</span>)}{m.files.length>0&&<span className="paper-count"><Paperclip size={13}/>{m.files.length}</span>}{m.unread&&<i className="unread-dot"/>}</div></button>
+ <button className="row-content" onClick={()=>open(m)}><div className="row-top"><span className={'avatar mini '+avatarColors[i%5]}>{initials(m.name)}</span><b>{m.folder==='Sent'?'To: '+m.to:m.name}</b><MessageTimestamp value={m.date}/></div><strong>{m.subject}</strong>{m.category==='Bid Invitations'&&<ItbMailboxLabel mailboxes={itbMailboxes[m.id]||[]}/>}<p>{m.body.replace(/\s+/g,' ')}</p><div className="row-foot">{tag(m)}{m.folder!=='Inbox'&&(m.folder==='Sent'&&liveToken?<span className={'tag delivery '+(deliveryLabels[m.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(m.delivery)}>{(deliveryLabels[m.delivery?.status||'sent']||deliveryLabels.sent)[0]}</span>:<span className="tag gray">{m.folder}</span>)}{m.files.length>0&&<span className="paper-count"><Paperclip size={13}/>{m.files.length}</span>}{m.unread&&<i className="unread-dot"/>}</div></button>
  {(!liveToken||!m.id.startsWith('out-'))&&<div className="row-mail-actions">
   <button type="button" className="icon" title={m.unread?'Mark as read':'Mark as unread'}
    aria-label={(m.unread?'Mark as read: ':'Mark as unread: ')+m.subject}
@@ -1313,6 +1324,8 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   {searchError&&<p role="alert">{searchError} {!searchBusy&&<button className="project-tag" type="button"
    onClick={()=>void searchOlder(activeSearch,searchRevision.current,mailSearch.query===searchKey&&mailSearch.next.length?mailSearch.next:undefined)}>Retry search</button>}</p>}
   {indexNote&&<p role="status">{indexNote}</p>}
+  {!searchBusy&&archivePage.query===searchKey&&archivePage.next&&<button className="load"
+   onClick={()=>void searchOlder(activeSearch,searchRevision.current,mailSearch.query===searchKey?mailSearch.next:[],archivePage.next||undefined)}>More matching messages</button>}
   {!searchBusy&&!searchError&&mailSearch.query===searchKey&&mailSearch.next.length>0&&<p role="status">Searched the newest {SEARCH_SCAN_LIMIT.toLocaleString()} messages per folder. Older mail has not been searched yet.</p>}
   {!searchBusy&&mailSearch.query===searchKey&&mailSearch.next.length>0&&<button className="load"
    onClick={()=>void searchOlder(activeSearch,searchRevision.current,mailSearch.next)}>Search older messages</button>}
@@ -1320,7 +1333,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  <footer className="list-footer">{nav==='Drafts'&&!query?draftList.length+' drafts':list.length+' messages'} <span>•</span> {liveToken?connection:'Local sandbox'}</footer>
  </section>
  <section className="reader">{currentRow?<><div className="reader-tools"><button className="icon back" title="Back to messages" onClick={()=>setMobileRead(false)}><ChevronLeft size={19}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Archive" onClick={()=>move([currentRow.id],'Archive')}><Archive size={18}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title={currentRow.folder==='Trash'?'Delete forever':'Move to Trash'} onClick={()=>currentRow.folder==='Trash'?setDeleteTarget(currentRow):void move([currentRow.id],'Trash')}><Trash2 size={18}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title={currentRow.unread?'Mark read':'Mark unread'} onClick={()=>change([currentRow.id],{unread:!currentRow.unread})}>{currentRow.unread?<MailOpen size={18}/>:<Mail size={18}/>}</button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Move message" onClick={()=>setMenu(menu==='move'?'':'move')}><MoreHorizontal size={20}/></button>{currentRow.folder==='Spam'&&<button className="project-tag not-spam" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Not spam: move to Inbox" onClick={()=>void move([currentRow.id],'Inbox',{notSpam:true})}><ShieldCheck size={14}/> Not spam</button>}{currentRow.folder!=='Inbox'&&currentRow.folder!=='Sent'&&currentRow.folder!=='Spam'&&<button className="icon" title="Restore message" onClick={()=>move([currentRow.id],currentRow.previousFolder==='Sent'?'Sent':'Inbox')}><RotateCcw size={17}/></button>}{menu==='move'&&<div className="popover move">{['Inbox','Sent','Archive','Trash','Spam'].filter(f=>f!==currentRow.folder).map(f=><button key={f} onClick={()=>move([currentRow.id],f)}>Move to {f}</button>)}</div>}<span className="tool-space"/><span className="position">{list.findIndex(m=>m.id===currentRow.id)+1} of {list.length}</span><button className="icon next" title="Previous message" disabled={list[0]===currentRow} onClick={()=>{const p=list[list.indexOf(currentRow)-1];if(p)open(p)}}><ChevronLeft size={18}/></button><button className="icon next next-right" title="Next message" disabled={list.at(-1)===currentRow} onClick={()=>{const p=list[list.indexOf(currentRow)+1];if(p)open(p)}}><ChevronLeft size={18}/></button></div>
- <div className="reader-scroll"><div className="reader-content"><div className="subject-line"><h2>{currentRow.subject}</h2><button className={'star '+(currentRow.star?'starred':'')} disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Toggle message star" onClick={()=>change([currentRow.id],{star:!currentRow.star})}><Star size={20}/></button></div><div className="reader-tags">{newLeadLink(currentRow)}{tag(currentRow)}{currentRow.folder==='Sent'&&liveToken&&<span className={'tag delivery '+(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(currentRow.delivery)}>{(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[0]}{currentRow.delivery?.recipients.some(item=>item.action==='failed')&&': '+currentRow.delivery.recipients.filter(item=>item.action==='failed').map(item=>item.address||'see bounce in Inbox').join(', ')}</span>}{project&&<button className="project-tag" onClick={()=>{go('Active Projects');setProjectFilter(project.id)}}><FolderKanban size={13}/>{project.name}</button>}</div>
+ <div className="reader-scroll"><div className="reader-content"><div className="subject-line"><h2>{currentRow.subject}</h2>{currentRow.category==='Bid Invitations'&&<ItbMailboxLabel mailboxes={itbMailboxes[currentRow.id]||[]}/>}<button className={'star '+(currentRow.star?'starred':'')} disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Toggle message star" onClick={()=>change([currentRow.id],{star:!currentRow.star})}><Star size={20}/></button></div><div className="reader-tags">{newLeadLink(currentRow)}{tag(currentRow)}{currentRow.folder==='Sent'&&liveToken&&<span className={'tag delivery '+(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(currentRow.delivery)}>{(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[0]}{currentRow.delivery?.recipients.some(item=>item.action==='failed')&&': '+currentRow.delivery.recipients.filter(item=>item.action==='failed').map(item=>item.address||'see bounce in Inbox').join(', ')}</span>}{project&&<button className="project-tag" onClick={()=>{go('Active Projects');setProjectFilter(project.id)}}><FolderKanban size={13}/>{project.name}</button>}</div>
  <div className="sender"><span className="avatar sand">{initials(currentRow.name)}</span><div><b>{currentRow.name}</b><span className="from"> &lt;{currentRow.from}&gt;</span><small>To: {currentRow.to}{currentRow.cc&&' · Cc: '+currentRow.cc}{currentRow.folder==='Sent'&&currentRow.bcc&&' · Bcc: '+currentRow.bcc}</small></div><MessageTimestamp value={currentRow.date}/></div>
    {renderAttachments([currentRow,...newest.slice().reverse()])}
  {currentRow.due&&<div className="deadline"><div className="deadline-icon"><Clock3 size={19}/></div><div><b>Bid submission deadline</b><span>{day(currentRow.due+'T12:00:00')}</span></div><span className="tag gold">Open bid</span></div>}

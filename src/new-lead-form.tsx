@@ -1,6 +1,9 @@
 import {useId,useEffect,useRef,useState,type FormEvent,type KeyboardEvent as ReactKeyboardEvent,type PointerEvent as ReactPointerEvent} from 'react';
 
 export type LeadFields=Record<string,string>;
+export type LeadUser={email:string;name:string};
+export type AdditionalGc={contactId?:string;companyName:string;firstName?:string;lastName?:string;email?:string;phone?:string;temperature?:string};
+export type LeadSubmission=Record<string,string|boolean|AdditionalGc[]|undefined>;
 export type DeskMatch={id:string;source?:string;name:string;projectName?:string;address:string;company:string;contact?:string;stage?:string;status:string;reason:string};
 export type DuplicateQuery={address:string;companyName:string;projectName:string};
 type LeadContact={id:string;name:string;firstName:string;lastName:string;email:string;phone:string;companyName:string;address:string;temperature:string};
@@ -25,15 +28,22 @@ type Check={state:'idle'|'checking'|'done'|'error';matches:DeskMatch[];checked:n
 
 // Create New Lead: the email pre-fills what it can; the user fixes the rest and submits once.
 // Non-modal and draggable so the email behind it stays readable and copyable.
-export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupContacts}:{initial:LeadFields;lookupContacts?:Lookup;
- onSubmit:(lead:LeadFields)=>Promise<void>;onClose:()=>void;
+export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupContacts,signedInUser,loadOptions}:{initial:LeadFields;lookupContacts?:Lookup;
+ signedInUser:LeadUser;loadOptions:(signal:AbortSignal)=>Promise<{users:LeadUser[];self:LeadUser}>;
+ onSubmit:(lead:LeadSubmission)=>Promise<void>;onClose:()=>void;
  findDuplicates:(query:DuplicateQuery,signal:AbortSignal)=>Promise<{matches?:DeskMatch[];checked?:number;partial?:boolean}>}) {
  const dialog=useRef<HTMLDialogElement>(null);
  const drag=useRef<{id:number;x:number;y:number;left:number;top:number}|null>(null);
  const [position,setPosition]=useState<{left:number;top:number}|null>(null);
  const [minimized,setMinimized]=useState(false);
  const [values,setValues]=useState<LeadFields>(()=>({...initial,
-  temperature:fieldOption(initial.temperature),contactType:initial.contactType||''}));
+  temperature:fieldOption(initial.temperature),contactType:initial.contactType||'',assignedUserEmail:signedInUser.email}));
+ const [users,setUsers]=useState<LeadUser[]>([signedInUser]);
+ const [optionsState,setOptionsState]=useState<'loading'|'ready'|'error'>('loading');
+ const [optionsRetry,setOptionsRetry]=useState(0);
+ const [multipleGcs,setMultipleGcs]=useState(false);
+ const [otherGcs,setOtherGcs]=useState<AdditionalGc[]>([]);
+ const [manualGc,setManualGc]=useState<AdditionalGc|null>(null);
  const [pending,setPending]=useState(false);
  const [error,setError]=useState('');
  const [done,setDone]=useState(false);
@@ -42,6 +52,16 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
  const [confirmNew,setConfirmNew]=useState(false);
  const [deskBlocked,setDeskBlocked]=useState(false);
  useEffect(()=>{dialog.current?.show();},[]);
+ useEffect(()=>{
+  const controller=new AbortController();
+  setOptionsState('loading');
+  loadOptions(controller.signal).then(data=>{
+   if (controller.signal.aborted) return;
+   setUsers(data.users);setOptionsState('ready');
+   setValues(current=>({...current,assignedUserEmail:data.users.some(user=>user.email===current.assignedUserEmail)?current.assignedUserEmail:data.self.email}));
+  }).catch(()=>{if(!controller.signal.aborted)setOptionsState('error');});
+  return ()=>controller.abort();
+ },[loadOptions,optionsRetry]);
 
  const query={address:values.address||'',companyName:values.companyName||'',projectName:values.projectName||''};
  const queryKey=JSON.stringify(query);
@@ -98,10 +118,11 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
 
  async function submit(event:FormEvent) {
   event.preventDefault();
-  if (pending||done) return;
+  if (pending||done||optionsState!=='ready') return;
+  if (multipleGcs&&manualGc) {setError('Add or cancel the additional GC before sending.');return;}
   if (exact&&!confirmNew) {setError('Confirm this is a new bid before sending.');return;}
   setPending(true);setError('');
-  try {await onSubmit(exact&&confirmNew?{...values,allowDuplicate:true} as unknown as LeadFields:values);setDone(true);}
+  try {await onSubmit({...values,multipleGcs,other_gcs:multipleGcs?otherGcs:[],...(exact&&confirmNew?{allowDuplicate:true}:{})});setDone(true);}
   catch(failure) {
    // The Desk refused (likely duplicate) or could not check: the user may confirm and resend.
    if (['possible_duplicate','duplicate_check_failed'].includes((failure as {reason?:string}).reason||'')) {setDeskBlocked(true);setRetry(value=>value+1);}
@@ -130,6 +151,10 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
    }))}/>}
    <DuplicateList check={check} onRetry={()=>setRetry(value=>value+1)}/>
    <div className="new-lead-grid">
+    <label><span>Assigned user *</span><select required value={values.assignedUserEmail} disabled={optionsState!=='ready'}
+     onChange={event=>setValues({...values,assignedUserEmail:event.target.value})}>
+     {users.map(user=><option key={user.email} value={user.email}>{user.name}{user.email===signedInUser.email?' (you)':''}</option>)}
+    </select></label>
     {fields.map(field=><label key={field.key}><span>{field.label}{field.required&&' *'}</span>
      {field.options?<select value={values[field.key]||''} onChange={e=>setValues({...values,[field.key]:e.target.value})}>
        {field.options.map(option=><option key={option} value={option}>{option||'Not set'}</option>)}</select>
@@ -137,12 +162,39 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
         value={values[field.key]||''} onChange={e=>setValues({...values,[field.key]:e.target.value})}/>}
     </label>)}
    </div>
+   {optionsState==='loading'&&<p role="status">Loading assigned users…</p>}
+   {optionsState==='error'&&<p role="alert">Lead options could not load from the Estimating Desk. <button type="button" className="link-button" onClick={()=>setOptionsRetry(value=>value+1)}>Retry</button></p>}
+   <label className="new-lead-confirm"><input type="checkbox" checked={multipleGcs} onChange={event=>setMultipleGcs(event.target.checked)}/>
+    Multiple GCs bidding</label>
+   {multipleGcs&&<fieldset className="new-lead-other-gcs"><legend>Additional GCs bidding</legend>
+    <p>The Company name above is the primary GC. Add the other bidding GCs below.</p>
+    {otherGcs.length>0&&<ul>{otherGcs.map((gc,index)=><li key={gc.contactId||gc.companyName}>
+     <span><strong>{gc.companyName}</strong>{gc.email&&<small>{gc.email}</small>}</span>
+     <button type="button" className="project-tag" aria-label={'Remove '+gc.companyName} onClick={()=>setOtherGcs(current=>current.filter((_,at)=>at!==index))}>Remove</button>
+    </li>)}</ul>}
+    {otherGcs.length<20&&<>
+     {lookupContacts&&<ContactLookup lookup={lookupContacts} label="Find an additional GC" excludedCompanies={[values.companyName||'',...otherGcs.map(gc=>gc.companyName)]}
+      onPick={contact=>setOtherGcs(current=>[...current,{contactId:contact.id,companyName:contact.companyName||contact.name,
+       firstName:contact.firstName,lastName:contact.lastName,email:contact.email,phone:contact.phone,temperature:fieldOption(contact.temperature)}])}/>}
+     {manualGc?<div className="new-lead-grid">
+      <label><span>Additional GC company *</span><input maxLength={120} value={manualGc.companyName} onChange={event=>setManualGc({...manualGc,companyName:event.target.value})}/></label>
+      <label><span>Additional GC phone *</span><input type="tel" maxLength={40} value={manualGc.phone||''} onChange={event=>setManualGc({...manualGc,phone:event.target.value})}/></label>
+      <button type="button" className="project-tag" onClick={()=>{
+       const key=manualGc.companyName.trim().toLowerCase().replace(/\s+/g,' ');
+       if(!key||!/^1?\d{10}$/.test((manualGc.phone||'').replace(/\D/g,''))){setError('Enter the additional GC company and a 10-digit phone number.');return;}
+       if([values.companyName,...otherGcs.map(gc=>gc.companyName)].some(value=>String(value||'').trim().toLowerCase().replace(/\s+/g,' ')===key)){setError('This GC is already selected.');return;}
+       setOtherGcs(current=>[...current,{...manualGc,companyName:manualGc.companyName.trim()}]);setManualGc(null);setError('');
+      }}>Add GC</button><button type="button" className="project-tag" onClick={()=>setManualGc(null)}>Cancel GC</button>
+     </div>:<button type="button" className="project-tag" onClick={()=>setManualGc({companyName:'',phone:''})}>Add a GC manually</button>}
+    </>}
+    {otherGcs.length>=20&&<p role="status">20 additional GCs selected.</p>}
+   </fieldset>}
    {exact&&<label className="new-lead-confirm"><input type="checkbox" checked={confirmNew} onChange={e=>setConfirmNew(e.target.checked)}/>
     This is a new bid, not a duplicate of an opportunity on the Desk.</label>}
    {error&&<p role="alert">{error}</p>}
    <div className="qualified-bid-pages">
     <button type="button" className="project-tag bid-action" disabled={pending} onClick={()=>dialog.current?.close()}>Cancel</button>
-    <button type="submit" className="send bid-action bid-action-primary" disabled={pending||(exact&&!confirmNew)}>{pending?'Sending…':'Send to Estimating Desk'}</button>
+    <button type="submit" className="send bid-action bid-action-primary" disabled={pending||optionsState!=='ready'||multipleGcs&&!!manualGc||(exact&&!confirmNew)}>{pending?'Sending…':'Send to Estimating Desk'}</button>
    </div>
   </form>)}
  </dialog>;
@@ -171,7 +223,7 @@ function fieldOption(value?:string) {
  return ['Cold','Warm','Hot','VIP'].find(option=>option.toLowerCase()===String(value||'').toLowerCase())||'';
 }
 
-function ContactLookup({lookup,onPick}:{lookup:Lookup;onPick:(contact:LeadContact)=>void}) {
+function ContactLookup({lookup,onPick,label='Find an existing contact',excludedCompanies=[]}:{lookup:Lookup;onPick:(contact:LeadContact)=>void;label?:string;excludedCompanies?:string[]}) {
  const id=useId();
  const [text,setText]=useState('');
  const [open,setOpen]=useState(false);
@@ -193,12 +245,13 @@ function ContactLookup({lookup,onPick}:{lookup:Lookup;onPick:(contact:LeadContac
   return ()=>{clearTimeout(timer);controller.abort();};
  },[lookup,searching,query]);
  const current=searching&&result?.query===query?result:null;
- const matches=current?.contacts||[];
+ const excluded=new Set(excludedCompanies.map(value=>value.trim().toLowerCase().replace(/\s+/g,' ')));
+ const matches=(current?.contacts||[]).filter(contact=>!excluded.has((contact.companyName||contact.name).trim().toLowerCase().replace(/\s+/g,' ')));
  function choose(contact:LeadContact) {
   onPick(contact);setText('');setOpen(false);setResult(null);
  }
  return <div className="lead-contact-search">
-  <label htmlFor={id}>Find an existing contact</label>
+  <label htmlFor={id}>{label}</label>
   <input id={id} role="combobox" autoComplete="off" aria-autocomplete="list" maxLength={80}
    placeholder="Name, company, phone, or email" value={text} aria-expanded={!!matches.length}
    aria-controls={id+'-options'} aria-activedescendant={matches[active]?id+'-'+active:undefined}
@@ -212,7 +265,7 @@ function ContactLookup({lookup,onPick}:{lookup:Lookup;onPick:(contact:LeadContac
      e.preventDefault();setActive((active+matches.length+(e.key==='ArrowDown'?1:-1))%matches.length);
     }
    }}/>
-  <div role="listbox" aria-label="Matching contacts" id={id+'-options'} hidden={!matches.length}>
+  <div role="listbox" aria-label={label+' matches'} id={id+'-options'} hidden={!matches.length}>
    {matches.map((contact,index)=><button type="button" role="option" tabIndex={-1} key={contact.id}
     id={id+'-'+index} aria-selected={active===index} onMouseDown={e=>e.preventDefault()} onClick={()=>choose(contact)}>
     <strong>{contact.name}</strong> {[contact.companyName,contact.phone,contact.email,contact.address].filter(Boolean).join(' · ')}

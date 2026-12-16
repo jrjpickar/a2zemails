@@ -1,3 +1,4 @@
+import {forwardedTextHtml} from '../src/forwarded-text.mjs';
 import {inlineImageReferences,normalizeContentId} from '../src/inline-images.mjs';
 import {dateOnly,fold,searchTerms,splitNegation,SEARCH_WINDOW} from '../src/mail-search-scope.mjs';
 import {decodeEntities,decodeText} from './text-decode.mjs';
@@ -229,6 +230,32 @@ async function textPreviews(imap, items) {
   }
  } catch { /* Previews are optional. The reader still downloads the body on open. */ }
  return previews;
+}
+
+// Archive search keeps readable body text, including quoted history. Memory/network are bounded
+// per sync page; oversized or unavailable bodies remain explicitly incomplete for live fallback.
+async function archiveBodies(imap,items) {
+ const found=new Map(),groups=new Map();
+ let budget=4*1024*1024;
+ for (const item of items) {
+  const part=previewPart(item.bodyStructure);
+  if (!part) {found.set(item.uid,{text:'',complete:Boolean(item.bodyStructure)&&!textParts(item.bodyStructure).length});continue;}
+  if (!groups.has(part.part)) groups.set(part.part,[]);
+  groups.get(part.part).push({uid:item.uid,part});
+ }
+ for (const [key,entries] of groups) for (let offset=0;offset<entries.length&&budget>16;offset+=16) {
+  const page=entries.slice(offset,offset+16),limit=Math.min(256*1024+1,Math.floor(budget/page.length));
+  try {
+   const rows=await imap.fetchAll(page.map(entry=>entry.uid),{uid:true,bodyParts:[{key,maxLength:limit}]},{uid:true});
+   for (const row of rows||[]) {
+    const raw=row.bodyParts?.get?.(key),part=page.find(entry=>entry.uid===row.uid)?.part;
+    if (!raw||!part) continue;
+    budget-=raw.length;
+    found.set(row.uid,{text:decodePreview(part,raw),complete:raw.length<limit});
+   }
+  } catch { /* Incomplete body status requires IONOS fallback for body searches. */ }
+ }
+ return found;
 }
 
 const inlineImageTypes = new Set(['image/png','image/jpeg','image/gif','image/webp']);
@@ -780,7 +807,7 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
   indexFolders() {
    return readConnection(async imap=>(await imap.list()).filter(entry=>isMailFolder(entry)).map(entry=>({path:entry.path,folder:folderName(entry)})));
   },
-  async indexFolder(path,{uidValidity,highUid=0,lowUid=0,newLimit=300,backfillLimit=150,flagUids=[]}={}) {
+  async indexFolder(path,{uidValidity,highUid=0,lowUid=0,newLimit=300,backfillLimit=150,flagUids=[],archive=false,bodyUids=[]}={}) {
    return readFolder(path,async imap=>{
     const generation=String(imap.mailbox.uidValidity);
     const uidNext=Number(imap.mailbox.uidNext)||1;
@@ -796,10 +823,12 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
     if (!high) fresh=uidNext>1?await pick('1:'+(uidNext-1),newLimit,true):[];
     else if (uidNext-1>high) fresh=await pick((high+1)+':'+(uidNext-1),newLimit,false);
     const floor=high?low:(fresh[0]||0);
-    const older=floor>1&&backfillLimit>0?(await pick('1:'+(floor-1),backfillLimit,true)):[];
-    const wanted=[...fresh,...older];
+    const backfillAttempted=floor>1&&backfillLimit>0;
+    const older=backfillAttempted?(await pick('1:'+(floor-1),backfillLimit,true)):[];
+    const wanted=[...new Set([...fresh,...older,...(archive&&!reset?bodyUids.slice(0,64):[])])];
     const rows=wanted.length?await imap.fetchAll(wanted,{uid:true,envelope:true,internalDate:true,flags:true,size:true,bodyStructure:true,headers:['references']},{uid:true}):[];
     const previews=await textPreviews(imap,rows);
+    const bodies=archive?await archiveBodies(imap,rows):null;
     const folder=folderName({path,specialUse:imap.mailbox.specialUse,flags:new Set()});
     const toRow=item=>{
      const envelope=item.envelope||{};
@@ -808,11 +837,12 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
      const from=addressList(envelope.from);
      const refs=String(item.headers?.toString?.('utf8')||'').match(/<[^<>\s]+>/g)||[];
      return {id:path+':'+generation+':'+item.uid,uid:item.uid,path,folder,date:isoDate(item.internalDate)||null,
-      from,fromName:envelope.from?.[0]?.name||'',to:addressList(envelope.to),cc:addressList(envelope.cc),subject,
+      from,fromName:envelope.from?.[0]?.name||'',to:addressList(envelope.to),cc:addressList(envelope.cc),bcc:folder==='Sent'?addressList(envelope.bcc):'',subject,
       messageId:envelope.messageId||'',inReplyTo:envelope.inReplyTo||'',refs:refs.slice(-6),
       flags:[...(item.flags||[])].filter(flag=>/^\\(Seen|Answered|Flagged)$/.test(flag)),
       attachments:attachedFiles(item.bodyStructure).map(file=>({name:file.name,type:file.type,size:file.size,part:file.part})),
-      preview,category:classify(subject,preview,from),deleted:Boolean(item.flags?.has('\\Deleted'))};
+      preview,...(archive?{searchBody:bodies.get(item.uid)?.text||previews.get(item.uid)||'',bodyComplete:bodies.get(item.uid)?.complete===true}:{}),
+      category:classify(subject,preview,from),deleted:Boolean(item.flags?.has('\\Deleted'))};
     };
     const built=rows.map(toRow).filter(row=>!row.deleted);
     let flags=null;
@@ -821,8 +851,8 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
      const current=await imap.fetchAll(recheck,{uid:true,flags:true},{uid:true});
      flags=Object.fromEntries((current||[]).filter(item=>!item.flags?.has('\\Deleted')).map(item=>[item.uid,[...item.flags].filter(flag=>/^\\(Seen|Answered|Flagged)$/.test(flag))]));
     }
-    return {uidValidity:generation,reset,folder,uidNext,rows:built,newHigh:fresh.length?Math.max(high,...fresh):high,
-     newLow:Math.min(...[floor||Infinity,...older].filter(Boolean)),reachedStart:(older.length?older[0]:floor)<=1,flags};
+    return {uidValidity:generation,reset,folder,uidNext,rows:built,newHigh:newLimit>0&&fresh.length<newLimit?Math.max(high,uidNext-1):fresh.length?Math.max(high,...fresh):high,
+     newLow:Math.min(...[floor||Infinity,...older].filter(Boolean)),reachedStart:(older.length?older[0]:floor)<=1||(backfillAttempted&&older.length<backfillLimit),flags};
    });
   },
   // Success-only delivery reports move out of Inbox into an "A2Z Delivery Reports" folder after they are recorded.
@@ -1103,8 +1133,8 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
     if (!original || original.truncated || (original.body.trimEnd()||(original.html?'[Original email]':''))!==forward.text.trimEnd()) throw new TypeError('The original email changed or is unavailable. Open it again before forwarding.');
     const offset=body.lastIndexOf(forward.text);
     if (offset<0) throw new TypeError('The forwarded text changed. Reopen the message to forward its original formatting.');
-    if (original.html) {
-     let source=original.html;
+    {
+     let source=original.html||forwardedTextHtml(original.body,{images:original.images});
      for (const [index,[imageCid,url]] of Object.entries(original.images||{}).entries()) {
       const match=/^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/.exec(url);
       if (!match) continue;

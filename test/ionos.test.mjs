@@ -993,3 +993,27 @@ test('forward MIME keeps sender tables, styles, links, inline images and the tex
  assert.match(sent.html,/<img src="https:\/\/example.test\/invitation.png"/,'image-only messages keep HTML too');
  await assert.rejects(mailbox.send({...input,forwardedMessage:{messageId:'invalid',text}}),/Invalid forwarded message/);
 });
+
+test('forwarding quoted plaintext produces readable HTML, safe links and embedded MIME images',async()=>{
+ const {default:nodemailer}=await import('nodemailer');
+ const {simpleParser}=await import('mailparser');
+ const stream=nodemailer.createTransport({streamTransport:true,buffer:true});
+ let mime,sent;
+ class NoSentFolder {async connect(){} async list(){return [];} close(){}}
+ const mailbox=createIonosMailbox(ionosConfig(env),{Imap:NoSentFolder,transport:()=>({async sendMail(message){
+  sent=message;const result=await stream.sendMail(message);mime=result.message;return result;
+ }})});
+ const text='> From: estimator@example.test\n> Subject: Invitation to bid\n>\n>\n>\n> Hello, café!\n> Review https://example.test/plans\n> [cid:logo@test]';
+ const image=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+ mailbox.body=async()=>({body:text,truncated:false,images:{'logo@test':'data:image/gif;base64,'+image.toString('base64')}});
+ const body='Please quote this project.\n\n---------- Forwarded message ----------\n'+text+'\n\nMy signature';
+ await mailbox.send({id:'out-12345678-1234-1234-1234-123456789013',to:'recipient@example.test',subject:'Fwd: Invitation to bid',body,forwardedMessage:{messageId:'INBOX:22:4',text}});
+ const parsed=await simpleParser(mime,{skipImageLinks:true});
+ assert.equal(parsed.text.replace(/\r\n/g,'\n'),body,'original plain alternative remains unchanged');
+ assert.match(parsed.html,/<blockquote/);
+ assert.doesNotMatch(parsed.html,/&gt;\s*(?:From:|Subject:|Hello|<br>)/);
+ assert.match(parsed.html,/<a href="https:\/\/example.test\/plans">/);
+ assert.match(parsed.html,/My signature/);
+ assert.equal(parsed.attachments.length,1);assert.deepEqual(parsed.attachments[0].content,image);
+ assert.match(sent.html,new RegExp('cid:'+sent.attachments[0].cid.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+});

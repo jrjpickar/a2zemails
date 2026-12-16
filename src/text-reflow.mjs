@@ -26,3 +26,29 @@ export function reflowPlainText(lines) {
  }
  return out;
 }
+
+// Shared reader parsing for quoted plain-text forwards. Preserve paragraph and header boundaries.
+const quotePrefix = /^[ \t\u00a0]*>(?:[ \t\u00a0]*>)*[ \t\u00a0]?/;
+const logoPlaceholder = /^\s*\[(?:logo(?: image)?|[^\]\n]{1,40} logo)\]\s*(?:https?:\/\/\S+)?\s*$/i;
+
+/** @param {string} body @returns {Array<{quoted:boolean,lines:string[]}>} */
+export function splitMessageText(body) {
+ const blocks=[];
+ const lines=body.replace(/\r\n?/g,'\n').split('\n');
+ let block;
+
+ for (const [index,line] of lines.entries()) {
+  const quoted=quotePrefix.test(line) ||
+   (!line.trim() && Boolean(block?.quoted) && quotePrefix.test(lines[index+1]||''));
+  const content=quoted?line.replace(quotePrefix,''):line;
+  if (logoPlaceholder.test(content)) continue;
+  if (!block || block.quoted!==quoted) {
+   block={quoted,lines:[]};
+   blocks.push(block);
+  }
+  if (content.trim() || (block.lines.length && block.lines.at(-1)?.trim())) block.lines.push(content);
+ }
+ for (const item of blocks) item.lines=reflowPlainText(item.lines);
+ return blocks.filter(item=>item.lines.some(line=>line.trim()));
+}
+

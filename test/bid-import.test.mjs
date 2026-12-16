@@ -188,3 +188,30 @@ test('Create New Lead passes the duplicate confirmation to the Desk and can retr
  assert.equal(sent[1].allowDuplicate,true);
  assert.equal((await bookManualLead({email:'est@a2z.test',input:{...input,allowDuplicate:'yes'},env,store,fetcher})).status,409,'only a real true confirms');
 });
+
+test('manual lead preserves bidding GCs and chosen assignee, defaults missing assignment to signed-in requester',async()=>{
+ const {manualLeadFields,bookManualLead,leadFormOptions}=await import('../server/bid-import.mjs');
+ const env={ESTIMATING_DESK_URL:'https://desk.example.test',ESTIMATING_DESK_IMPORT_SECRET:'x'.repeat(32),GHL_CONTACTS_PIT_TOKEN:'fixture-only',GHL_CONTACTS_LOCATION_ID:'loc-1'};
+ const input={address:'123 Example Ave',companyName:'Primary GC',projectName:'Synthetic',dueDate:'2026-12-20',multipleGcs:true,
+  other_gcs:[{companyName:'Beta GC',contactId:'gc-beta',phone:'555-555-0123',email:'beta@example.test'}],assignedUserEmail:'other@example.test'};
+ const sent=[];
+ const store={async setJSON(){return {modified:true,etag:'v1'};},async delete(){}};
+ const fetcher=async(url,options)=>{sent.push({url,body:JSON.parse(options.body)});return Response.json({ok:true});};
+ assert.equal((await bookManualLead({email:'actor@example.test',input,env,store,fetcher})).status,202);
+ assert.equal(sent[0].body.assignedUserEmail,'other@example.test');assert.equal(sent[0].body.requestedBy,'actor@example.test');
+ assert.equal(sent[0].body.multipleGcs,true);assert.equal(sent[0].body.other_gcs[0].phone,'+15555550123');
+ assert.equal((await bookManualLead({email:'actor@example.test',input:{...input,address:'124 Example Ave',assignedUserEmail:undefined},env,store,fetcher})).status,202);
+ assert.equal(sent[1].body.assignedUserEmail,'actor@example.test');
+ for (const change of [{multipleGcs:'true'},{multipleGcs:false},{other_gcs:new Array(21).fill(input.other_gcs[0])},
+  {other_gcs:[{companyName:'Primary GC',phone:'5555550123'}]},
+  {other_gcs:[{companyName:'Beta GC',phone:'invalid'}]},
+  {other_gcs:[{companyName:'Beta GC',email:'beta@example.test'}]},
+  {other_gcs:[{companyName:'Beta GC',contactId:'gc-beta',assignedUserId:'forged'}]},
+  {assignedUserEmail:'not-an-email'}]) assert.ok(manualLeadFields({...input,...change}).error,JSON.stringify(change));
+ const options=await leadFormOptions({email:'actor@example.test',env,fetcher:async(url,options)=>{
+  assert.match(url,/inbox-lead-options$/);assert.equal(JSON.parse(options.body).requestedBy,'actor@example.test');
+  return Response.json({users:[{email:'actor@example.test',name:'Actor'},{email:'other@example.test',name:'Other'}],self:{email:'actor@example.test',name:'Actor'}});
+ }});
+ assert.equal(options.status,200);assert.equal(options.self.email,'actor@example.test');assert.equal(options.users.length,2);
+ assert.equal((await leadFormOptions({email:'actor@example.test',env,fetcher:async()=>new Response(null,{status:404})})).status,503);
+});

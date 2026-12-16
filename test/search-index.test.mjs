@@ -175,3 +175,67 @@ test('site security policy lets the browser upload parts to Backblaze B2',async 
  assert.match(connect,/https:\/\/\*\.backblazeb2\.com/);
  assert.match(connect,/'self'/);
 });
+
+
+test('index search rejects malformed filters and reversed ranges just like live search',()=>{
+ for (const scope of [null,[],true,{folder:1},{folder:'Inbox\n'},{field:'invalid'},
+  {fromDate:null},{toDate:0},{fromDate:''},{fromDate:'2026-11-20',toDate:'2026-11-01'}]) {
+  assert.throws(()=>searchIndex([],{query:'plans',scope}),TypeError);
+ }
+});
+
+test('index search preserves Sent Bcc matches and hides Bcc for incoming messages',()=>{
+ const row={id:'sent:1',folder:'Sent',subject:'Plans',bcc:'owner@example.test'};
+ assert.equal(searchIndex([row],{query:'to:owner@example.test'}).total,1);
+ assert.equal(searchIndex([{...row,folder:'Inbox'}],{query:'to:owner@example.test'}).total,0);
+});
+
+test('index search sorts timestamps by instant across UTC offsets',()=>{
+ const rows=[
+  {id:'older',subject:'Plans',date:'2026-11-02T01:00:00+02:00'},
+  {id:'newer',subject:'Plans',date:'2026-11-01T23:30:00Z'},
+ ];
+ assert.deepEqual(searchIndex(rows,{query:'plans'}).mail.map(row=>row.id),['newer','older']);
+});
+
+test('IMAP index extracts Bcc only from Sent envelopes',async ()=>{
+ class Imap {
+  async connect(){}
+  async getMailboxLock(path){this.mailbox={uidNext:2,uidValidity:1n};return {release(){}};}
+  async search(){return [1];}
+  async fetchAll(){return [{uid:1,envelope:{subject:'Plans',bcc:[{address:'owner@example.test'}]},flags:new Set()}];}
+  close(){}
+ }
+ const mailbox=createIonosMailbox(config(),{Imap,transport:()=>({})});
+ assert.equal((await mailbox.indexFolder('Sent')).rows[0].bcc,'owner@example.test');
+ assert.equal((await mailbox.indexFolder('INBOX')).rows[0].bcc,'');
+});
+
+test('IMAP index completes backfill across deleted UIDs without completing unscanned history',async ()=>{
+ const run=async({older=[],backfillLimit=3,lowUid=10,uidValidity='1'}={})=>{
+  const searches=[];
+  class Imap {
+   async connect(){}
+   async getMailboxLock(){this.mailbox={uidNext:21,uidValidity:1n};return {release(){}};}
+   async search(query){searches.push(query.uid);return query.uid==='1:9'?older:[10,20];}
+   async fetchAll(uids){return uids.map(uid=>({uid,envelope:{subject:'Plans'},flags:new Set()}));}
+   close(){}
+  }
+  const mailbox=createIonosMailbox(config(),{Imap,transport:()=>({})});
+  const result=await mailbox.indexFolder('INBOX',{highUid:20,lowUid,uidValidity,backfillLimit,newLimit:2});
+  return {result,searches};
+ };
+ // UID 1 and every message below the current floor have been deleted.
+ assert.equal((await run()).result.reachedStart,true);
+ // A partial page proves no older surviving UIDs remain even though UID 1 is absent.
+ assert.equal((await run({older:[3,7]})).result.reachedStart,true);
+ assert.equal((await run({older:[2,3,7]})).result.reachedStart,false);
+ const unscanned=await run({backfillLimit:0});
+ assert.equal(unscanned.result.reachedStart,false);
+ assert.deepEqual(unscanned.searches,[]);
+ const reset=await run({uidValidity:'old',older:[3,7]});
+ assert.equal(reset.result.reset,true);
+ assert.equal(reset.result.newHigh,20);
+ assert.equal(reset.result.newLow,3);
+ assert.equal(reset.result.reachedStart,true);
+});
