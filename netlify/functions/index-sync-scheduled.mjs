@@ -1,4 +1,4 @@
-// Queues the background index fill every hour. Uses the same shared token as the AI sort schedule.
+// Queues bounded archive index fill every five minutes. Uses the AI sort schedule's shared token.
 export function createScheduledIndexSync(env,{fetcher=fetch}={}) {
  return async () => {
   const token=env.BID_DRY_RUN_TOKEN?.trim();
@@ -15,4 +15,4 @@ export function createScheduledIndexSync(env,{fetcher=fetch}={}) {
 }
 
 export default createScheduledIndexSync(process.env);
-export const config={schedule:'20 * * * *'};
+export const config={schedule:'*/5 * * * *'};

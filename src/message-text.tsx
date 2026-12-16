@@ -1,31 +1,8 @@
 import {Fragment} from 'react';
-import {reflowPlainText} from './text-reflow.mjs';
+import {splitMessageText} from './text-reflow.mjs';
 import {embeddedImageUrl,inlineImageReferences} from './inline-images.mjs';
 
-type TextBlock = {quoted:boolean;lines:string[]};
-const quotePrefix = /^\s*(?:> ?)+/;
-const webLink = /https?:\/\/[^\s<>"\u0000-\u001f]+/gi;
-const logoPlaceholder = /^\s*\[(?:logo(?: image)?|[^\]\n]{1,40} logo)\]\s*(?:https?:\/\/\S+)?\s*$/i;
-
-function splitMessage(body:string):TextBlock[] {
- const blocks:TextBlock[]=[];
- const lines=body.replace(/\r\n?/g,'\n').split('\n');
- let block:TextBlock|undefined;
-
- for (const [index,line] of lines.entries()) {
-  const quoted=quotePrefix.test(line) ||
-   (!line.trim() && Boolean(block?.quoted) && quotePrefix.test(lines[index+1]||''));
-  const content=quoted?line.replace(quotePrefix,''):line;
-  if (logoPlaceholder.test(content)) continue;
-  if (!block || block.quoted!==quoted) {
-   block={quoted,lines:[]};
-   blocks.push(block);
-  }
-  if (content.trim() || (block.lines.length && block.lines.at(-1)?.trim())) block.lines.push(content);
- }
- for (const item of blocks) item.lines=reflowPlainText(item.lines);
- return blocks.filter(item=>item.lines.some(line=>line.trim()));
-}
+const webLink = /https?:\/\/[^\s<>\"\u0000-\u001f]+/gi;
 
 function splitTrailingPunctuation(raw:string) {
  let url=raw;
@@ -74,7 +51,7 @@ function renderInlineImages(line:string,images?:Record<string,string>) {
 }
 
 export function MessageText({body,images}:{body:string;images?:Record<string,string>}) {
- const blocks=splitMessage(body);
+ const blocks=splitMessageText(body);
  const hasUnquoted=blocks.some(block=>!block.quoted);
  if (!blocks.length) return <>This email has no text body.</>;
  return <div className="mail-text">{blocks.map((block,index)=>{

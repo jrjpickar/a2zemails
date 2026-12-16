@@ -48,7 +48,8 @@ export function bidImportSettings(env) {
   const url=new URL('/.netlify/functions/inbox-lead-booking',env.ESTIMATING_DESK_URL);
   const secret=env.ESTIMATING_DESK_IMPORT_SECRET?.trim();
   return url.protocol==='https:'&&!url.username&&!url.password&&secret?.length>=32?
-   {url:url.href,duplicatesUrl:new URL('/.netlify/functions/inbox-lead-duplicates',url).href,secret}:null;
+   {url:url.href,duplicatesUrl:new URL('/.netlify/functions/inbox-lead-duplicates',url).href,
+    optionsUrl:new URL('/.netlify/functions/inbox-lead-options',url).href,secret}:null;
  } catch {return null;}
 }
 
@@ -181,7 +182,50 @@ export function manualLeadFields(input) {
  if (!/^\d{4}-\d{2}-\d{2}$/.test(lead.dueDate)||Number.isNaN(Date.parse(lead.dueDate+'T00:00:00Z'))) return {error:'Enter a valid bid due date.'};
  if (lead.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lead.email)) return {error:'Enter a valid email address.'};
  if (lead.planhubLink===null||lead.photosLink===null) return {error:'Links must start with https://.'};
+ if (input?.multipleGcs!==undefined&&typeof input.multipleGcs!=='boolean') return {error:'Choose whether multiple GCs are bidding.'};
+ const other=input?.other_gcs??[];
+ if (!Array.isArray(other)||other.length>20) return {error:'Choose up to 20 additional GCs.'};
+ if (other.length&&input?.multipleGcs!==true) return {error:'Select Multiple GCs bidding to add other GCs.'};
+ const seen=new Set([lead.companyName.toLowerCase().replace(/\s+/g,' ')]),additional=[];
+ const limits={contactId:64,companyName:120,firstName:60,lastName:60,email:160,phone:20,temperature:10};
+ for (const gc of other) {
+  if (!gc||typeof gc!=='object'||Array.isArray(gc)) return {error:'Choose a valid additional GC.'};
+  if (Object.entries(gc).some(([key,value])=>!Object.hasOwn(limits,key)||typeof value!=='string'||value.length>limits[key]||/[\x00-\x1f\x7f]/.test(value))) return {error:'Additional GC details are invalid or too long.'};
+  const row={contactId:clean(gc.contactId,64),companyName:clean(gc.companyName,120),firstName:clean(gc.firstName,60),
+   lastName:clean(gc.lastName,60),email:clean(gc.email,160).toLowerCase(),phone:clean(gc.phone,20),temperature:temperatures[clean(gc.temperature,10).toLowerCase()]||''};
+  if (!row.companyName||row.contactId&&!/^[A-Za-z0-9_-]{1,64}$/.test(row.contactId)) return {error:'Choose a valid additional GC.'};
+  if (row.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email)) return {error:'Enter a valid additional GC email address.'};
+  const digits=row.phone.replace(/\D/g,'');
+  if (row.phone&&!/^1?\d{10}$/.test(digits)) return {error:'Enter a 10-digit phone number for each additional GC.'};
+  if (row.phone) row.phone='+1'+digits.slice(-10);
+  if (!row.contactId&&!row.phone) return {error:'Choose an existing contact or enter a phone number for each additional GC.'};
+  const key=row.companyName.toLowerCase().replace(/\s+/g,' ');
+  if (seen.has(key)) return {error:'Each bidding GC must be different from the primary GC and the other GCs.'};
+  seen.add(key);additional.push(row);
+ }
+ const assigned=clean(input?.assignedUserEmail,254).toLowerCase();
+ if (assigned&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(assigned)) return {error:'Choose a valid assigned user.'};
+ Object.assign(lead,{multipleGcs:input?.multipleGcs===true,other_gcs:additional,...(assigned?{assignedUserEmail:assigned}:{})});
  return {lead};
+}
+
+export async function leadFormOptions({email,env,fetcher=fetch}) {
+ const settings=bidImportSettings(env),{desk}=bidLeadConfig(env);
+ if (!settings||!desk) return {status:503,error:'Estimating Desk lead options are not configured.'};
+ try {
+  const response=await fetcher(settings.optionsUrl,{method:'POST',headers:{Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'},
+   signal:AbortSignal.timeout(8000),body:JSON.stringify({requestedBy:email,locationId:desk.locationId})});
+  if (response.status===403) return {status:403,error:'This signed-in user has no Estimating Desk access.'};
+  if (!response.ok) throw new Error('Options unavailable');
+  const data=await response.json(),users=[];
+  for (const user of Array.isArray(data.users)?data.users:[]) {
+   const address=clean(user?.email,254).toLowerCase();
+   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)&&!users.some(row=>row.email===address)) users.push({email:address,name:clean(user.name,160)||address});
+  }
+  const self=users.find(user=>user.email===email.trim().toLowerCase());
+  if (!self) throw new Error('Signed-in user unavailable');
+  return {status:200,users,self};
+ } catch {return {status:503,error:'Lead options are unavailable. Check the Estimating Desk bridge update and try again.'};}
 }
 
 // Create New Lead: ask the Estimating Desk which of its opportunities (and
@@ -226,6 +270,7 @@ export async function bookManualLead({email,input,env,store=bidReportStore(),fet
  if (!settings||!desk) return {status:503,error:'Estimating Desk booking is not configured.'};
  const {lead,error}=manualLeadFields(input);
  if (error) return {status:400,error};
+ lead.assignedUserEmail ||= email.trim().toLowerCase();
  // The same lead from the same user maps to one id, so a double click or a retry cannot book twice.
  const id=hash(JSON.stringify(['manual',email.toLowerCase(),lead.address.toLowerCase(),lead.companyName.toLowerCase(),
   lead.projectName.toLowerCase(),lead.dueDate]));
@@ -236,7 +281,7 @@ export async function bookManualLead({email,input,env,store=bidReportStore(),fet
   const result=await fetcher(settings.url,{
    method:'POST',headers:{Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'},
    signal:AbortSignal.timeout(18000),
-   body:JSON.stringify({requestedBy:email,id,locationId:desk.locationId,multipleGcs:false,
+   body:JSON.stringify({requestedBy:email,id,locationId:desk.locationId,
     ...lead,planhubLink:lead.planhubLink||'',photosLink:lead.photosLink||'',
     // The Desk refuses a same address + company booking unless the user confirmed it.
     ...(input?.allowDuplicate===true?{allowDuplicate:true}:{})}),

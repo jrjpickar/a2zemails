@@ -1,6 +1,8 @@
+import {createSearchHealth} from '../../server/search-health.mjs';
 import {keywordCategory} from '../../src/model.mjs';
 import {sealBidScan} from '../../server/bid-scan-session.mjs';
-import {bidImportSettings,bidPreview,bookManualLead,findLeadDuplicates,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
+import {bidImportSettings,bidPreview,bookManualLead,findLeadDuplicates,leadFormOptions,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
+import {findItbMailboxBatch} from '../../server/itb-mailboxes.mjs';
 import {dayInCalifornia,readBidReport,readBidScanActivity} from '../../server/bid-leads.mjs';
 import {contactsConfig,searchContacts,searchLeadContacts,mailboxTemperatures,temperatureConfig} from '../../server/ghl-contacts.mjs';
 import {aiConfig,aiEnabled,aiModels,aiReplies,aiWrite} from '../../server/ask-ai.mjs';
@@ -18,6 +20,8 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash }
 import { stagedAttachments, stagedFiles, CHUNK_BYTES, MAX_DOWNLOAD_BYTES, UPLOAD_REQUEST_LIMIT } from '../../server/staged-attachments.mjs';
 import { largeFileLinks,largeFileRefs,largeFilesEnabled,largeStorageFailure } from '../../server/large-file-links.mjs';
 import { indexCoverage,searchIndex } from '../../server/index-search.mjs';
+import {archiveStore,syncArchive} from '../../server/archive-index.mjs';
+import {searchArchive,buildArchiveSearch} from '../../server/archive-search.mjs';
 import { REQUEST_LIMIT } from '../../server/mail-attachments.mjs';
 import { mailboxPreferences } from '../../server/mail-preferences.mjs';
 import { createHighLevelLogin } from '../../server/ghl-sso.mjs';
@@ -71,7 +75,7 @@ async function readInput(request, limit) {
  catch { throw new TypeError('Invalid request body.'); }
 }
 
-export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore}={}) {
+export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead}={}) {
  const enabled = env.A2Z_MODE==='live';
  const allowed = new Set((env.IONOS_ALLOWED_MAILBOXES||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean));
  const admins = seniorAdmins(env);
@@ -80,6 +84,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
  const ready = enabled && allowed.size>0 && (env.SESSION_SECRET||'').length>=32;
  const directory = ready ? directoryFactory(env) : null;
  const admin = ready ? adminFactory() : null;
+ const searchHealth=searchHealthFactory(env);
  const aiLabels = ready ? labelsFactory() : null;
  const notes = ready ? notesFactory() : null;
  const deliveries = ready ? deliveriesFactory() : null;
@@ -97,6 +102,9 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
   CLOUDFLARE_AI_MODEL:env.CLOUDFLARE_AI_MODEL,CLOUDFLARE_AI_FALLBACK_MODEL:env.CLOUDFLARE_AI_FALLBACK_MODEL,
   CLOUDFLARE_DAILY_NEURON_BUDGET:env.CLOUDFLARE_DAILY_NEURON_BUDGET,CLOUDFLARE_NEURON_RATES:env.CLOUDFLARE_NEURON_RATES,
  });
+ async function reportSearchHealth(login,reason) {
+  return searchHealth.record(login.email,reason,{notify:message=>smtpFactory(configFor(login).smtp).sendMail({...message,from:login.email})});
+ }
  // Senior admin health checks. Each returns ok, warn or fail with safe detail only (no secrets).
  function healthFor(login) {
   const timed=async(url,options={})=>{
@@ -193,6 +201,22 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     const problems=run.results.filter(item=>item.status==='failed'||item.status==='partial');
     return {status:problems.length?'warn':'ok',detail:'Last run posted '+posted+' notes'+(problems.length?'. Issues: '+problems.map(item=>item.email+' ('+(item.detail||item.status)+')').join(', '):'')};
    },
+   'Search database':async()=>{
+    if (!env.MAIL_INDEX_DATABASE_URL) return {detail:'PostgreSQL archive search is not configured. Live IONOS Search remains available.'};
+    try {
+     const store=archiveFactory({env});
+     const result=await searchArchive({email:login.email,input:{query:'__a2z_health_probe__',pageSize:1},query:store.query});
+     if (result.needsFallback) {
+      await reportSearchHealth(login,result.reason==='body-incomplete'?'index-incomplete':result.reason);
+      return {status:'warn',detail:'Archive search needs IONOS fallback. Coverage: '+result.coverage.complete+' of '+result.coverage.folders+' folders. Check background index sync.'};
+     }
+     return {detail:result.coverage.messages.toLocaleString()+' indexed messages. Archive coverage is current.'};
+    } catch {
+     await reportSearchHealth(login,'index-unavailable');
+     return {status:'fail',detail:'Search database is unavailable. IONOS fallback is required.'};
+    }
+   },
+   'Mailbox search':()=>searchHealth.check(),
    'Configuration':async()=>missing.length?{status:'warn',detail:'Missing: '+missing.join(', ')}:
     {detail:allowed.size+' allowed mailboxes, '+admins.size+' senior admin(s), '+mailboxAdmins(env).size+' admin(s)'},
   };
@@ -432,14 +456,25 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     const {status,...result}=await bookQualifiedBid({email:login.email,id:input?.id,message:input?.message,env});
     return reply(result,status);
    }
+   if (action==='lead-options' && request.method==='GET') {
+    const {status,...result}=await leadFormOptions({email:actor.email,env,fetcher});
+    return reply(result,status);
+   }
+   if (action==='itb-mailboxes' && request.method==='POST') {
+    if (!['admin','senior'].includes(access.role)) return reply({error:'Admin access is required.'},403);
+    const input=await readInput(request,512000);
+    const result=await findItbMailboxBatch({actorEmail:actor.email,email:login.email,ids:input?.ids,directory,env,
+     query:env.MAIL_INDEX_DATABASE_URL?archiveFactory({env}).query:undefined});
+    return reply(result);
+   }
    if (action==='lead-create' && request.method==='POST') {
-    const input=await readInput(request,8000);
-    const {status,...result}=await bookManualLead({email:login.email,input,env});
+    const input=await readInput(request,32000);
+    const {status,...result}=await bookLead({email:actor.email,input,env,fetcher});
     return reply(result,status);
    }
    if (action==='lead-duplicates' && request.method==='POST') {
     const input=await readInput(request,2048);
-    const {status,...result}=await findLeadDuplicates({email:login.email,input,env});
+    const {status,...result}=await findLeadDuplicates({email:actor.email,input,env,fetcher});
     return reply(result,status);
    }
    if (action==='contacts' && request.method==='POST') {
@@ -525,6 +560,26 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
    if (action==='mail-index-search' && request.method==='POST') {
     const input=await readInput(request,8192);
     searchIndex([],input);
+    if (env.MAIL_INDEX_DATABASE_URL) {
+     buildArchiveSearch(login.email,input);
+     try {
+      const store=archiveFactory({env});
+      // Warming is bounded; whole-archive fill belongs to the background job.
+      // Query first so healthy paginated searches never require an IMAP connection.
+      let result=await searchArchive({email:login.email,input,query:store.query});
+      if (!result.coverage.folders&&!input.cursor) {
+       await archiveSync({email:login.email,mailbox,store,timeBudget:3000,pageSize:25,maxFolders:1});
+       result=await searchArchive({email:login.email,input,query:store.query});
+      }
+      if (result.needsFallback) await reportSearchHealth(login,result.reason==='body-incomplete'?'index-incomplete':result.reason);
+      else await searchHealth.recover(login.email);
+      return reply({...result,backend:'postgres'});
+     } catch(error) {
+      if (error instanceof TypeError) throw error;
+      await reportSearchHealth(login,'index-unavailable');
+      return reply({mail:[],next:null,coverage:null,backend:'postgres',unavailable:true,needsFallback:true,reason:'index-unavailable'});
+     }
+    }
     let loaded;
     try { loaded=await intelFor(login,mailbox,{timeBudget:4000,backfillLimit:300}).index(); }
     catch { return reply({mail:[],total:0,coverage:null,unavailable:true}); }
@@ -711,7 +766,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     if (error instanceof TypeError) return reply({error:error.message},400);
     return reply({error:action==='upload'?'The file could not upload. Try attaching it again.':'Mailbox drafts or signatures could not sync. Try again.'},502);
    }
-   if ((action==='mail-search'||action==='mail-index-search')&&error instanceof TypeError) return reply({error:error.message},400);
+   if ((action==='mail-search'||action==='mail-index-search'||action==='itb-mailboxes')&&error instanceof TypeError) return reply({error:error.message},400);
    if (error instanceof TypeError) return reply({error:action==='send'?error.message:'Check your mailbox settings or message fields.'},400);
    if (error.authenticationFailed || error.code==='EAUTH' || error.serverResponseCode==='AUTHENTICATIONFAILED') {
     if (session?.highLevel) {

@@ -1,5 +1,6 @@
 import {getStore} from '@netlify/blobs';
 import {createHash} from 'node:crypto';
+import {postgresIndexStore} from './postgres-index-store.mjs';
 
 // Mailbox index for Ask AI and MCP. One blob per mailbox folder with compact metadata and a short text preview.
 // Synced incrementally by IMAP UID: new mail first, then older mail in bounded backfill pages, plus flag refresh.
@@ -12,7 +13,9 @@ const staleMs = 5*60*1000;
 const memoryMs = 60*1000;
 const hash = value => createHash('sha256').update(String(value).toLowerCase()).digest('hex').slice(0,32);
 
-export function indexStore({storeFactory=()=>getStore({name:'mail-index',consistency:'strong'})}={}) {
+export function indexStore({storeFactory,env=process.env,pool}={}) {
+ if (!storeFactory&&env.MAIL_INDEX_DATABASE_URL) return postgresIndexStore({connectionString:env.MAIL_INDEX_DATABASE_URL,pool});
+ storeFactory ||= ()=>getStore({name:'mail-index',consistency:'strong'});
  let store;
  const blobs = () => (store ||= storeFactory());
  // Storage failures never break a request; the index is rebuilt from IMAP when Blobs is unavailable.
@@ -48,13 +51,15 @@ export async function mailIndex({email,mailbox,store=indexStore(),force=false,ti
  for (const entry of folders.list.slice(0,20)) {
   const saved = await store.read(email,entry.path);
   let data = saved?.data || {path:entry.path,folder:entry.folder,uidValidity:null,highUid:0,lowUid:0,complete:false,syncedAt:null,rows:[]};
+  // Older caches treated the storage cap as complete mailbox coverage.
+  if (data.rows.length>=maxRows) data={...data,capped:true,complete:false};
   const stale = !data.syncedAt||now()-Date.parse(data.syncedAt)>staleMs;
   if ((stale||force)&&now()-started<timeBudget) {
    try {
     const recent = data.rows.slice(0,400).map(row=>row.uid);
     const delta = await mailbox.indexFolder(entry.path,{uidValidity:data.uidValidity,highUid:data.highUid,lowUid:data.lowUid,
-     newLimit,backfillLimit:data.complete?0:backfillLimit,flagUids:recent});
-    if (delta.reset) data = {...data,rows:[],complete:false};
+     newLimit,backfillLimit:data.complete||data.capped?0:backfillLimit,flagUids:recent});
+    if (delta.reset) data = {...data,rows:[],complete:false,capped:false};
     const byId = new Map(data.rows.map(row=>[row.id,row]));
     for (const row of delta.rows) byId.set(row.id,{...row,folder:entry.folder});
     if (delta.flags) {
@@ -67,14 +72,16 @@ export async function mailIndex({email,mailbox,store=indexStore(),force=false,ti
      }
     }
     const merged = [...byId.values()].sort((a,b)=>b.uid-a.uid).slice(0,maxRows);
+    const capped=byId.size>maxRows||(!delta.reachedStart&&merged.length>=maxRows);
     data = {...data,uidValidity:delta.uidValidity,highUid:delta.newHigh,lowUid:Number.isFinite(delta.newLow)?delta.newLow:data.lowUid,
-     complete:delta.reachedStart||merged.length>=maxRows,syncedAt:new Date(now()).toISOString(),rows:merged};
-    await store.write(email,entry.path,data,saved?.etag);
+     complete:(data.complete||delta.reachedStart)&&!capped,capped,syncedAt:new Date(now()).toISOString(),rows:merged};
+    const written=await store.write(email,entry.path,data,saved?.etag);
+    if (written?.modified===false) throw new Error('Mailbox index was not saved. Retry sync.');
    } catch (error) {
     status.syncErrors.push({folder:entry.folder,error:String(error?.message||'sync failed').slice(0,120)});
    }
   }
-  status.folders.push({folder:entry.folder,count:data.rows.length,complete:data.complete,syncedAt:data.syncedAt,
+  status.folders.push({folder:entry.folder,count:data.rows.length,complete:data.complete,capped:!!data.capped,syncedAt:data.syncedAt,
    oldest:data.rows.at(-1)?.date||null});
   rows.push(...data.rows);
  }

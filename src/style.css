@@ -195,3 +195,14 @@
 .new-lead-confirm{display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:0 0 10px}
 .new-lead-dupes .link-button{padding:0;text-decoration:underline;color:inherit;font-weight:600}
 @media (max-width:760px){.new-lead-dialog{top:auto;bottom:0;right:0;left:0!important;width:100vw;border-radius:14px 14px 0 0}.new-lead-header{cursor:default}}
+
+.new-lead-other-gcs{min-width:0;border:1px solid var(--line);border-radius:8px;padding:12px;margin:0 0 14px}
+.new-lead-other-gcs legend{padding:0 5px;font-size:13px;font-weight:650}
+.new-lead-other-gcs>p{font-size:12px;color:var(--muted);margin:0 0 10px}
+.new-lead-other-gcs ul{padding:0;list-style:none;display:grid;gap:8px}
+.new-lead-other-gcs li{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.new-lead-other-gcs li span{min-width:0;overflow-wrap:anywhere}
+.new-lead-other-gcs small{display:block;color:var(--muted)}
+.itb-mailbox-note{display:block;font-size:12px;font-weight:500;line-height:1.4;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+.subject-line{flex-wrap:wrap}
+.subject-line>.itb-mailbox-note{order:2;flex-basis:100%}

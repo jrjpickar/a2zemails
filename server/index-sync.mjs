@@ -1,8 +1,11 @@
 import {createIonosMailbox,ionosConfig} from './ionos.mjs';
-import {mailIndex} from './intel/index.mjs';
+import {mailIndex,indexStore} from './intel/index.mjs';
+import {archiveStore,syncArchive,archiveRunState,mailboxKey} from './archive-index.mjs';
+import {createSearchHealth} from './search-health.mjs';
+import nodemailer from 'nodemailer';
 
-// Hourly index fill for every active mailbox with a saved password. Each run backfills older mail until a
-// folder reaches its start or the 15,000-message cap, so inbox search finds old mail instantly.
+// Bounded scheduled fill for every active mailbox with a saved password. PostgreSQL
+// archive Search has no row/folder cap; the older intelligence cache remains bounded.
 function envPasswords(env) {
  try {
   const mapping=JSON.parse(env.GHL_IONOS_MAILBOX_PASSWORDS||'{}');
@@ -10,30 +13,53 @@ function envPasswords(env) {
  } catch { return new Map(); }
 }
 
-export async function runIndexSync(env,{directory,makeMailbox=createIonosMailbox,indexer=mailIndex,now=Date.now,perUserMs=180_000,rounds=12}={}) {
- const passwords=envPasswords(env);
+export async function runIndexSync(env,{directory,makeMailbox=createIonosMailbox,indexer,now=Date.now,perUserMs=180_000,rounds=12,
+ jobBudget=720_000,runStateFactory=archiveRunState,health=createSearchHealth(env),smtpFactory=nodemailer.createTransport}={}) {
+ const normalized=!!env.MAIL_INDEX_DATABASE_URL;
+ const run=indexer||(normalized?options=>syncArchive({...options,store:archiveStore({env})}):mailIndex);
+ const passwords=envPasswords(env),jobStarted=now();
  const mcp=env.MCP_IONOS_EMAIL?.trim().toLowerCase();
  if (mcp&&env.MCP_IONOS_PASSWORD) passwords.set(mcp,env.MCP_IONOS_PASSWORD);
- const users=(await directory.list()).filter(user=>user.status==='active');
- const results=[];
- for (const user of users) {
-  const password=await directory.credential(user.email)||passwords.get(user.email);
-  if (!password) {results.push({email:user.email,status:'skipped'});continue;}
-  const started=now();
+ let users=(await directory.list()).filter(user=>user.status==='active');
+ let runState=normalized?runStateFactory({env}):null;
+ if (runState) {
   try {
-   const mailbox=makeMailbox(ionosConfig({...env,A2Z_MODE:'live',A2Z_ENABLE_LIVE:'true',IONOS_EMAIL:user.email,IONOS_PASSWORD:password}));
-   let value,round=0;
-   do {
-    value=await indexer({email:user.email,mailbox,force:true,timeBudget:60_000,backfillLimit:1500});
-    round++;
-   } while (round<rounds&&now()-started<perUserMs&&value.status.folders.some(folder=>!folder.complete)&&!value.status.syncErrors.length);
-   results.push({email:user.email,status:value.status.syncErrors.length?'partial':'ok',messages:value.rows.length,
-    complete:value.status.folders.filter(folder=>folder.complete).length,folders:value.status.folders.length,rounds:round});
-  } catch (error) {
-   const auth=error?.authenticationFailed||error?.code==='EAUTH'||error?.serverResponseCode==='AUTHENTICATIONFAILED';
-   results.push({email:user.email,status:'failed',detail:auth?'IONOS rejected the saved password':String(error?.message||'Index sync failed').slice(0,160)});
-  }
+   const lease=await runState.claim();
+   if (!lease.acquired) return [{status:'deferred',detail:'Archive sync already running.'}];
+   users.sort((a,b)=>a.email.localeCompare(b.email));
+   const last=users.findIndex(user=>mailboxKey(user.email)===lease.cursor);
+   if (last>=0) users=[...users.slice(last+1),...users.slice(0,last+1)];
+  } catch {runState=null;} // Database failure is reported per mailbox below.
  }
+ const results=[];
+ try {
+  for (const user of users) {
+   if (now()-jobStarted>=jobBudget) break;
+   let config;
+   try {
+    if (runState) await runState.checkpoint(user.email);
+    const password=await directory.credential(user.email)||passwords.get(user.email);
+    if (!password) {results.push({email:user.email,status:'skipped'});continue;}
+    const started=now(),budget=Math.min(perUserMs,Math.max(0,jobBudget-(started-jobStarted)));
+    if (!budget) break;
+    config=ionosConfig({...env,A2Z_MODE:'live',A2Z_ENABLE_LIVE:'true',IONOS_EMAIL:user.email,IONOS_PASSWORD:password});
+    const mailbox=makeMailbox(config);
+    let value,round=0;
+    do {
+     value=await run({email:user.email,mailbox,store:indexStore({env}),force:true,
+      timeBudget:Math.min(60_000,Math.max(0,budget-(now()-started))),backfillLimit:1500});
+     round++;
+    } while (round<rounds&&now()-started<budget&&value.status.folders.some(folder=>!folder.complete&&!folder.capped)&&!value.status.syncErrors.length);
+    if (normalized&&value.status.syncErrors.length) await health.record(user.email,'sync-failed',{notify:message=>smtpFactory(config.smtp).sendMail({...message,from:user.email})});
+    results.push({email:user.email,status:value.status.syncErrors.length?'partial':'ok',messages:value.status.messages??value.rows.length,
+     complete:value.status.folders.filter(folder=>folder.complete).length,folders:value.status.folders.length,rounds:round});
+   } catch (error) {
+    if (normalized) await health.record(user.email,'sync-failed',config?{notify:message=>smtpFactory(config.smtp).sendMail({...message,from:user.email})}:{});
+    const auth=error?.authenticationFailed||error?.code==='EAUTH'||error?.serverResponseCode==='AUTHENTICATIONFAILED';
+    results.push({email:user.email,status:'failed',detail:auth?'IONOS rejected the saved password':normalized?'Archive sync failed. Check Search health.':String(error?.message||'Index sync failed').slice(0,160)});
+   }
+  }
+ } finally {if (runState) await runState.release().catch(()=>{});}
  console.info('[Index sync]',JSON.stringify(results.map(({email,status,messages})=>({email,status,messages}))));
  return results;
 }

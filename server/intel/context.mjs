@@ -8,7 +8,7 @@ import {sharedUsage} from './usage.mjs';
 const usage = sharedUsage;
 const attachmentCache = () => getStore({name:'attachment-text',consistency:'strong'});
 
-export function intelContext({email,mailbox,env,preferences=null,integrations={},audit=null,fetcher=fetch,store=indexStore(),usageTracker=usage,
+export function intelContext({email,mailbox,env,preferences=null,integrations={},audit=null,fetcher=fetch,store=indexStore({env}),usageTracker=usage,
  timeBudget=7000,backfillLimit=150}) {
  let loaded = null;
  const ctx = {

@@ -11,7 +11,7 @@ export function indexRowToMessage(row) {
  return {
   id:row.id,thread:row.inReplyTo||row.messageId||row.id,name:row.fromName||row.from||'Unknown sender',company:'',
   subject:row.subject||'(No subject)',body:row.preview||'',needsBody:true,date:row.date||new Date(0).toISOString(),
-  from:row.from||'',to:row.to||'',cc:row.cc||'',bcc:'',category:row.category||'General',project:matchProject(row.subject||''),
+  from:row.from||'',to:row.to||'',cc:row.cc||'',bcc:row.folder==='Sent'?(row.bcc||''):'',category:row.category||'General',project:matchProject(row.subject||''),
   folder:row.folder,unread:!flag(row,'\\Seen'),star:flag(row,'\\Flagged'),
   files:attachments.map(file=>file.name),attachments,
   headers:{messageId:row.messageId||'',references:[row.inReplyTo].filter(Boolean)},
@@ -21,11 +21,10 @@ export function indexRowToMessage(row) {
 export function searchIndex(rows,input,{limit=300}={}) {
  const {query,scope}=input||{};
  if (typeof query!=='string'||!query.trim()||query.length>512||/[\x00-\x1f\x7f]/.test(query)) throw new TypeError('Enter a mailbox search of up to 512 characters.');
- const folder=typeof scope?.folder==='string'&&scope.folder?scope.folder:'';
- const from=scope?.fromDate===undefined||scope.fromDate===''?'':scope.fromDate;
- const to=scope?.toDate===undefined||scope.toDate===''?'':scope.toDate;
- if ((from&&!dateOnly(from))||(to&&!dateOnly(to))) throw new TypeError('Choose a valid date range. The end date must be on or after the start date.');
- const field=['text','subject','from','body'].includes(scope?.field)?scope.field:'text';
+ if (scope!==undefined&&(!scope||typeof scope!=='object'||Array.isArray(scope))) throw new TypeError('Invalid search filters.');
+ const {folder='',field='text',fromDate:from,toDate:to}=scope||{};
+ if (typeof folder!=='string'||folder.length>1024||/[\x00-\x1f\x7f]/.test(folder)||!['text','subject','from','body'].includes(field)) throw new TypeError('Invalid search filters.');
+ if ((from!==undefined&&!dateOnly(from))||(to!==undefined&&!dateOnly(to))||(from&&to&&from>to)) throw new TypeError('Choose a valid date range. The end date must be on or after the start date.');
  const mail=[];
  for (const row of rows) {
   if (row.deleted||(folder&&row.folder!==folder)) continue;
@@ -34,7 +33,7 @@ export function searchIndex(rows,input,{limit=300}={}) {
   const message=indexRowToMessage(row);
   if (searchMail(message,query,field)) mail.push(message);
  }
- mail.sort((a,b)=>b.date.localeCompare(a.date));
+ mail.sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));
  return {mail:mail.slice(0,limit),total:mail.length};
 }
 

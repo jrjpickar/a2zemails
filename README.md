@@ -15,6 +15,12 @@ Command Center shows bid deadlines in due-date order, urgent unread corresponden
 
 Try searching `project:"Harbor Point" attachment:"Plan Set"`. Search qualifiers include `from:`, `to:`, `subject:`, `project:`, `date:`, and `attachment:`. Use the reader's Project and Category menus to correct matches. Saving a domain rule explicitly affects future classifications. If multiple projects match, the message stays unassigned.
 
+### Forwarded mail and HTML checks
+
+Plain-looking forwarded messages now remove repeated `>` gutters and excess blank lines while preserving links and emphasis. Styled sender tables and layouts retain their original formatting. Outgoing plain-text forwards get a readable HTML alternative; their original plain-text alternative stays unchanged. Missing inline images show a text placeholder. Unavailable source images cannot be restored by formatting changes.
+
+`jsdom` is a locked development dependency. The HTML sanitizer/rendering tests now load it directly; missing dependencies fail the run instead of skipping the nine safety/layout checks. Run `pnpm test` after `pnpm install --frozen-lockfile`.
+
 ## Connect a local IONOS mailbox
 
 1. Copy `.env.example` to `.env`. Set `A2Z_MODE=live`, `A2Z_ENABLE_LIVE=true`, `IONOS_EMAIL` to the complete mailbox address, and `IONOS_PASSWORD` to the mailbox password. Keep this file local.
@@ -75,9 +81,15 @@ Large attachments upload from the browser straight to a private Backblaze B2 buc
 
 Uploads use 64 MiB parts, four at a time, and resume if interrupted. One message can carry up to 10 files totaling 200 GB. The bucket CORS rules must allow browser `PUT` and expose the `ETag` response header. Cloudflare R2 variables (`R2_ACCOUNT_ID`, `ATTACHMENT_STORAGE_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) still work only when no `B2_` variable is set.
 
-### Search index fill
+### Optional Supabase archive Search
 
-`index-sync-scheduled` queues `index-sync-background` every hour to fill each mailbox's search index. Set `BID_DRY_RUN_TOKEN` (32 or more characters). Mailboxes need a saved password in Admin console > Team, `GHL_IONOS_MAILBOX_PASSWORDS`, or `MCP_IONOS_EMAIL` with `MCP_IONOS_PASSWORD`.
+Set server-only `MAIL_INDEX_DATABASE_URL` and apply `db/002_mail_index.sql`, then `db/003_archive_search.sql`. Inbox Search now filters indexed rows in PostgreSQL and pages results without a 15,000-message or 20-folder archive cap. IONOS still holds/sends mail, controls sign-in, and supplies fallback when the index is incomplete, stale or unavailable. See [Supabase setup, limits and validation](docs/supabase-email.md). Ask AI/MCP keep their separate bounded intelligence cache. The legacy raw-mail worker and its `DATABASE_URL` remain separate.
+
+### Search index fill and health
+
+`index-sync-scheduled` queues bounded `index-sync-background` fills every five minutes. Set `URL` and `BID_DRY_RUN_TOKEN` (32+ characters). Active Team mailboxes need a saved password in Admin console > Team, `GHL_IONOS_MAILBOX_PASSWORDS`, or the matching MCP mailbox settings. Archive cursors resume across runs until history is covered.
+
+Configure `SENIOR_ADMIN_EMAILS` for degraded Search/sync alerts through IONOS SMTP. Admin console > Health probes the database and displays recorded fallback incidents. Alerts have a persistent one-hour cooldown per mailbox. Netlify Blobs remains required for incident tracking and existing app state. No live alert delivery or deployment was performed.
 
 ### Embed the sandbox in HighLevel
 
