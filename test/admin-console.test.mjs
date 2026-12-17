@@ -68,8 +68,12 @@ test('health checks report ok, warn and fail with timing', async () => {
   soft:async()=>({status:'warn',detail:'missing key'}),
   broken:async()=>{throw new Error('HTTP 500');},
   slow:()=>new Promise(()=>{}),
+  incidents:async()=>({status:'warn',detail:'two',count:2,incidents:[{mailbox:'a@example.test',reason:'Search used the live IONOS fallback.',at:'2026-01-01T00:00:00.000Z'}]}),
  },{timeout:50});
- assert.deepEqual(result.checks.map(check=>[check.name,check.status]),[['good','ok'],['soft','warn'],['broken','fail'],['slow','fail']]);
+ assert.equal(result.checks.find(check=>check.name==='incidents').count,2);
+ assert.equal(result.checks.find(check=>check.name==='incidents').incidents.length,1);
+ assert.equal('count' in result.checks[0],false,'count only when reported');
+ assert.deepEqual(result.checks.map(check=>[check.name,check.status]),[['good','ok'],['soft','warn'],['broken','fail'],['slow','fail'],['incidents','warn']]);
  assert.match(result.checks[3].detail,/Timed out/);
 });
 
@@ -98,7 +102,7 @@ test('admin console routes are senior admin only and keywords reach the mailbox'
  const signIn=async email=>(await (await call('login',{body:{email,password:'fixture-only'}})).json()).token;
  const adminToken=await signIn(admin);
  const crewToken=await signIn('crew@a2z.example');
- for (const action of ['admin-keywords','admin-activity','admin-health']) assert.equal((await call(action,{token:crewToken})).status,403);
+ for (const action of ['admin-keywords','admin-activity','admin-health','admin-incidents']) assert.equal((await call(action,{token:crewToken})).status,403);
 
  const added=await call('admin-keywords',{token:adminToken,body:{op:'add',term:'pricing due',category:'Bid Invitations'}});
  assert.equal(added.status,200);
@@ -118,4 +122,8 @@ test('admin console routes are senior admin only and keywords reach the mailbox'
  assert.match(byName['Cloudflare Workers AI'].detail,/Primary @cf\/openai\/gpt-oss-120b, fallback @cf\/openai\/gpt-oss-20b/);
  assert.equal(byName['Gemini (bid scans and attachment text backup)'].status,'warn');
  assert.equal(JSON.stringify(health).includes('fixture'),false,'no secrets in health output');
+ assert.equal(typeof byName['Mailbox search'].count==='number'||byName['Mailbox search'].count===null,true,'mailbox search reports a count');
+ const incidents=await (await call('admin-incidents',{token:adminToken})).json();
+ assert.equal(typeof incidents.count==='number'||incidents.count===null,true);
+ assert.ok(Array.isArray(incidents.incidents));
 });

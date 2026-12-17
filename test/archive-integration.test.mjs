@@ -8,7 +8,7 @@ import {runIndexSync} from '../server/index-sync.mjs';
 const env={A2Z_MODE:'live',A2Z_ENABLE_LIVE:'true',IONOS_EMAIL:'archive@example.test',IONOS_PASSWORD:'fixture-only',
  SESSION_SECRET:'fixture-session-key-only-000000000000000000000000000000',IONOS_ALLOWED_MAILBOXES:'archive@example.test',MAIL_INDEX_DATABASE_URL:'postgresql://fixture.invalid/archive'};
 
-async function hosted({fail=false,partial=false}={}) {
+async function hosted({fail=false,partial=false,bodyIncomplete=false}={}) {
  const incidents=[],recoveries=[],requests=[];
  class FakeImap {on(){} async connect(){} close(){}}
  const at=new Date().toISOString();
@@ -18,7 +18,7 @@ async function hosted({fail=false,partial=false}={}) {
   archiveFactory:()=>({async query(sql){
    if (fail) throw new Error('database connection unavailable');
    if (sql.startsWith('SELECT m.data')) return {rows:[1,2].map(uid=>({id:'Archive:1:'+uid,received_at:at,data:{id:'Archive:1:'+uid,subject:'Deep match',folder:'Archive',preview:'short',date:at}}))};
-   return {rows:[{folders:1,complete:partial?0:1,messages:'40050',last_sync:at,body_incomplete:false}]};
+   return {rows:[{folders:1,complete:partial?0:1,messages:'40050',last_sync:at,body_incomplete:bodyIncomplete}]};
   }}),
  });
  const call=(action,body,token)=>handler(new Request('https://example.test/.netlify/functions/ionos?action='+action,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)}));
@@ -116,4 +116,14 @@ test('background job resumes with later mailboxes after budget and suppresses ov
  assert.deepEqual(checkpoints,['b@example.test','c@example.test']);
  const held=await runIndexSync(env,{...options,runStateFactory:()=>({async claim(){return {acquired:false};}})});
  assert.equal(held[0].status,'deferred');assert.equal(checkpoints.length,2);
+});
+
+test('an incomplete long body falls back to IONOS by design and records no health incident',async()=>{
+ const app=await hosted({bodyIncomplete:true});
+ const result=await (await app.call('mail-index-search',{query:'deep'})).json();
+ assert.equal(result.needsFallback,true);
+ assert.equal(result.reason,'body-incomplete');
+ assert.deepEqual(app.incidents,[],'body-incomplete is not a health incident');
+ const fallback=await (await app.call('mail-search',{query:'deep'})).json();
+ assert.equal(fallback.mail[0].id,'live-only');
 });

@@ -106,3 +106,13 @@ test('body completeness uses selected UTC dates while coverage counts whole fold
   assert.match(coverage.sql,/m.path=f.path\) s ON true/);
  }
 });
+
+test('plain text ORs indexed fields with one bound parameter and no search_text copy',()=>{
+ const plan=buildArchiveSearch(email,{query:'café'});
+ assert.doesNotMatch(plan.sql,/search_text/);
+ for (const column of ["(m.terms->>'subject')","(m.terms->>'from')","(m.terms->>'to')","(m.terms->>'body')","(m.terms->>'project')","((m.terms->'attachment')::text)"]) assert.ok(plan.sql.includes(column+' LIKE $'),column);
+ assert.equal(plan.params.filter(value=>value==='%cafe%').length,1);
+ assert.equal(plan.params.length,3);
+ const negated=buildArchiveSearch(email,{query:'-café'});
+ assert.match(negated.sql,/NOT \(\(\(m.terms->>'subject'\) LIKE \$2 ESCAPE/);
+});

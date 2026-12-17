@@ -5,6 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {searchArchive,buildArchiveSearch} from '../server/archive-search.mjs';
 import {archiveStore,mailboxKey,syncArchive,archiveTerms,archiveRunState} from '../server/archive-index.mjs';
 import {findItbMailboxBatch} from '../server/itb-mailboxes.mjs';
+import {applyMigration} from './migrations.mjs';
 
 // Optional local PostgreSQL WASM harness. No dependency added to the application.
 // A2Z_PGLITE_PATH=/tmp/a2z-postgres-validation/node_modules/@electric-sql/pglite node --test test/archive-scale.test.mjs
@@ -14,7 +15,10 @@ test('real PostgreSQL: 40,050 archive messages, SQL paging, tenant isolation, sy
  const {pg_trgm}=await import(pathToFileURL(engine+'/dist/contrib/pg_trgm.js'));
  const db=new PGlite({extensions:{pg_trgm}});
  try {
-  for (const migration of ['002_mail_index.sql','003_archive_search.sql','004_itb_mailboxes.sql']) await db.exec(await readFile(new URL('../db/'+migration,import.meta.url),'utf8'));
+  for (const migration of ['002_mail_index.sql','003_archive_search.sql','004_itb_mailboxes.sql','005a_drop_text_trgm.sql','005a2_attachment_trgm.sql']) await applyMigration(db,migration);
+  const indexes=await db.query("SELECT indexname FROM pg_indexes WHERE schemaname='a2z_private' AND tablename='mail_search_messages'");
+  assert.equal(indexes.rows.some(row=>row.indexname==='mail_search_text_trgm'),false,'005a drops the 115 MB text index');
+  assert.equal(indexes.rows.some(row=>row.indexname==='mail_search_attachment_trgm'),true,'005a2 adds attachment trigram index');
   const email='archive@example.test',other='other@example.test',key=mailboxKey(email);
   const query=async(sql,params)=>{
    const result=await db.query(sql,params);
@@ -62,10 +66,36 @@ test('real PostgreSQL: 40,050 archive messages, SQL paging, tenant isolation, sy
   await db.exec("SET timezone='America/Los_Angeles'");
   assert.equal((await searchArchive({email,input:{query:'archive',scope:{fromDate:'2026-01-01',toDate:'2026-01-01'},pageSize:1},query})).mail.length,1);
   await db.exec("SET timezone='UTC'");
-  const plan=buildArchiveSearch(email,{query:'"unique needle"'});
-  const explained=await db.query('EXPLAIN (FORMAT JSON) '+plan.sql,plan.params);
-  assert.match(JSON.stringify(explained.rows),/mail_search_text_trgm/);
-  console.log('Selective query used mail_search_text_trgm (verified EXPLAIN).');
+  // Selective rows so the planner has a real choice; the 40k-row fixture alone is not selective.
+  await db.query(`INSERT INTO a2z_private.mail_search_messages (mailbox_key,path,id,uid,uid_validity,received_at,data,terms,starred,unread,body_complete)
+   SELECT $1,'Archive','Archive:1:'||n,n,'1',now(),'{}',
+    jsonb_build_object('subject','invoice 9931 selective','from','vendor-selective@example.test','to','owner@example.test','project','','date','2026-01-01','body','selective invoice body','attachment',jsonb_build_array('selective-scan.pdf')),false,true,true
+   FROM generate_series(40051,40052) n`,[key]);
+  await db.exec('ANALYZE a2z_private.mail_search_messages');
+  const seqScanOnMessages=node=>(node['Node Type']==='Seq Scan'&&node['Relation Name']==='mail_search_messages')||(node.Plans||[]).some(seqScanOnMessages);
+  const explainPlan=async sql=>{
+   const explained=await db.query('EXPLAIN (FORMAT JSON) '+sql.sql,sql.params);
+   const json=explained.rows[0]['QUERY PLAN'];
+   const root=(typeof json==='string'?JSON.parse(json):json)[0].Plan;
+   return {text:JSON.stringify(root),seq:seqScanOnMessages(root)};
+  };
+  const cases={
+   plainText:buildArchiveSearch(email,{query:'"unique needle"'}),
+   subject:buildArchiveSearch(email,{query:'subject:9931'}),
+   from:buildArchiveSearch(email,{query:'from:vendor-selective'}),
+   negated:buildArchiveSearch(email,{query:'"unique needle" -subject:9931'})
+  };
+  for (const [name,sql] of Object.entries(cases)) {
+   const result=await explainPlan(sql);
+   assert.match(result.text,/Bitmap Index Scan/,name+' uses a bitmap index scan');
+   assert.match(result.text,/_trgm/,name+' uses a trigram index');
+   assert.equal(result.seq,false,name+' has no Seq Scan on mail_search_messages');
+   console.log(`EXPLAIN ${name}: no Seq Scan on messages; index node types: ${[...new Set(result.text.match(/"Node Type":"[^"]+"/g))].join(', ')}`);
+  }
+  assert.equal((await searchArchive({email,input:{query:'subject:9931'},query})).mail.length,2);
+  assert.equal((await searchArchive({email,input:{query:'from:vendor-selective'},query})).mail.length,2);
+  assert.equal((await searchArchive({email,input:{query:'"selective invoice"'},query})).mail.length,2,'plain text matches body');
+  assert.equal((await searchArchive({email,input:{query:'"selective-scan"'},query})).mail.length,2,'plain text matches attachment name');
   await db.query(`UPDATE a2z_private.mail_search_messages SET body_complete=false WHERE mailbox_key=$1 AND uid=40050`,[key]);
   assert.equal((await searchArchive({email,input:{query:'archive'},query})).reason,'body-incomplete');
   assert.equal((await searchArchive({email,input:{query:'subject:archive -missing'},query})).mail.some(row=>row.id==='Archive:1:40050'),false);

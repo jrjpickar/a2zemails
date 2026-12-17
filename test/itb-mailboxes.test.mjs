@@ -7,6 +7,8 @@ const users=[{email:'rep@example.test',name:'Rep',role:'user',status:'active'},
  {email:'senior@example.test',name:'Senior',role:'senior',status:'active'},
  {email:'former@example.test',name:'Former',role:'user',status:'offboarded'}];
 const directory=(role='admin')=>({async access(){return {allowed:true,role};},async list(){return users;}});
+// The mode read (mail_search_config) runs before lookups; select lookups by SQL text, not call index.
+const lookupCalls=calls=>calls.filter(call=>!call.sql.includes('mail_search_config'));
 const base={actorEmail:'admin@example.test',email:'rep@example.test',id:'INBOX:3:12',directory:directory()};
 function queryFor(message={category:'Bid Invitations',messageId:'<itb.123@gc.example>'}){
  const calls=[];
@@ -18,8 +20,8 @@ test('admin ITB duplicate lookup returns only active allowed mailbox identities'
  const {query,calls}=queryFor();
  const result=await findItbMailboxes({...base,query});
  assert.deepEqual(result,{available:true,mailboxes:[{email:'other@example.test',name:'Other rep'}],match:'message-id'});
- assert.deepEqual(calls[0].params,[mailboxKey(base.email),base.id]);
- assert.deepEqual(calls[1].params,[[mailboxKey('other@example.test')],'<itb.123@gc.example>']);
+ assert.deepEqual(lookupCalls(calls)[0].params,[mailboxKey(base.email),base.id]);
+ assert.deepEqual(lookupCalls(calls)[1].params,[[mailboxKey('other@example.test')],'<itb.123@gc.example>']);
  assert.ok(!JSON.stringify(result).includes('itb.123'));
 });
 
@@ -56,14 +58,14 @@ test('batch lookup uses two SQL queries for 60 sources, deduplicates target iden
    {mailbox_key:mailboxKey('former@example.test'),message_id:'<itb.0@gc.example>'}]};
  };
  const result=await findItbMailboxBatch({...base,ids,query});
- assert.equal(calls.length,2);
+ assert.equal(lookupCalls(calls).length,2);
  assert.equal(result.available,true);
  assert.deepEqual(result.matches[ids[0]],[{email:'other@example.test',name:'Other rep'}]);
  assert.deepEqual(result.matches[ids[1]],[]);
  assert.equal(Object.hasOwn(result.matches,ids[59]),false);
- assert.deepEqual(calls[0].params,[mailboxKey(base.email),ids]);
- assert.deepEqual(calls[1].params[0],[mailboxKey('other@example.test')]);
- assert.equal(calls[1].params[1].length,59);
+ assert.deepEqual(lookupCalls(calls)[0].params,[mailboxKey(base.email),ids]);
+ assert.deepEqual(lookupCalls(calls)[1].params[0],[mailboxKey('other@example.test')]);
+ assert.equal(lookupCalls(calls)[1].params[1].length,59);
 });
 
 test('batch lookup enforces authorization and bounds before SQL, handles unavailable/partial indexes quietly',async()=>{

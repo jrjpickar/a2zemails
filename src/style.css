@@ -206,3 +206,9 @@
 .itb-mailbox-note{display:block;font-size:12px;font-weight:500;line-height:1.4;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
 .subject-line{flex-wrap:wrap}
 .subject-line>.itb-mailbox-note{order:2;flex-basis:100%}
+
+/* Bulk actions toolbar (checked rows) */
+.list-toolbar.bulk-toolbar{height:auto;min-height:45px;flex-wrap:wrap;padding:6px 12px 6px 16px}
+.bulk-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;width:100%}
+.bulk-actions .bulk-count{font-weight:700;margin-right:4px;white-space:nowrap}
+.bulk-actions .project-tag{min-height:30px;padding:4px 8px}

@@ -316,6 +316,8 @@ select, kbd, .project-tag, .gray, .attachments h3 span, .chips button { backgrou
 .keyword-list .project-tag { margin-left: 0; cursor: pointer; }
 .admin-health li { display: grid; grid-template-columns: 12px 1fr auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .admin-health li div { display: grid; gap: 2px; }
+.count-badge { display: inline-flex; align-items: center; min-width: 18px; height: 18px; padding: 0 6px; border-radius: 9px; background: #c77700; color: #fff; font-size: 11px; font-weight: 600; line-height: 1; justify-content: center; }
+.admin-incidents { display: grid; gap: 4px; font-size: 12px; }
 .health-dot { width: 10px; height: 10px; border-radius: 50%; background: #2e7d32; }
 .health-warn .health-dot { background: #c77700; }
 .health-fail .health-dot { background: #b42318; }

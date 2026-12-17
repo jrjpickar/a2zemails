@@ -1,5 +1,6 @@
 import pg from 'pg';
 import {createHash,randomUUID} from 'node:crypto';
+import {cleanDeep} from '../text-sanitize.mjs';
 
 // Server-only, shared by inbox Search, Ask AI, MCP and scheduled index fills.
 // Keep credentials out of browser bundles. The database is a rebuildable cache of IONOS.
@@ -27,7 +28,7 @@ export function postgresIndexStore({connectionString,pool,version=randomUUID}={}
   return row?{data:row.data,etag:row.version}:null;
  }
  async function write(email,path,data,etag) {
-  const params=[...keys(email,path),JSON.stringify(data),version()];
+  const params=[...keys(email,path),JSON.stringify(cleanDeep(data)),version()];
   const sql=etag
    ? 'UPDATE a2z_private.mail_index SET data=$3::jsonb, version=$4, updated_at=now() WHERE mailbox_key=$1 AND entry_key=$2 AND version=$5 RETURNING version'
    : 'INSERT INTO a2z_private.mail_index (mailbox_key,entry_key,data,version) VALUES ($1,$2,$3::jsonb,$4) ON CONFLICT (mailbox_key,entry_key) DO NOTHING RETURNING version';
@@ -43,7 +44,7 @@ export function postgresIndexStore({connectionString,pool,version=randomUUID}={}
    await query(`INSERT INTO a2z_private.mail_index (mailbox_key,entry_key,data,version)
     VALUES ($1,$2,$3::jsonb,$4) ON CONFLICT (mailbox_key,entry_key)
     DO UPDATE SET data=excluded.data,version=excluded.version,updated_at=now()`,
-   [...keys(email,null),JSON.stringify({list,at:new Date().toISOString()}),version()]);
+   [...keys(email,null),JSON.stringify(cleanDeep({list,at:new Date().toISOString()})),version()]);
   },
  };
 }
