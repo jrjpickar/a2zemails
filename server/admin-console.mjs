@@ -140,7 +140,11 @@ export async function healthChecks(checks,{timeout=7000}={}) {
   const started = performance.now();
   try {
    const result = await Promise.race([check(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('Timed out after '+timeout/1000+' s')),timeout))]);
-   return {name,status:result?.status||'ok',detail:result?.detail||'',ms:Math.round(performance.now()-started)};
+   // count and incidents are optional; only present for checks that report them (for example Mailbox search).
+   const extra={};
+   if (result?.count!==undefined) extra.count=result.count;
+   if (Array.isArray(result?.incidents)) extra.incidents=result.incidents.slice(0,20);
+   return {name,status:result?.status||'ok',detail:result?.detail||'',ms:Math.round(performance.now()-started),...extra};
   } catch (error) {
    return {name,status:'fail',detail:String(error?.message||'Check failed').slice(0,200),ms:Math.round(performance.now()-started)};
   }

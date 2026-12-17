@@ -8,7 +8,8 @@ type Keyword={id:string;term:string;category:string;field:'subject'|'any';addedB
 type Counts=Record<string,number>;
 type Activity={days:number;events:{at:string;action:string;email:string}[];users:{email:string;lastSeen:string;counts:Counts}[];
  daily:({date:string}&Counts)[];team:{email:string;name:string;status:string;admin:boolean}[]};
-type Health={checkedAt:string;checks:{name:string;status:'ok'|'warn'|'fail';detail:string;ms:number}[]};
+type Incident={mailbox:string;reason:string;at:string};
+type Health={checkedAt:string;checks:{name:string;status:'ok'|'warn'|'fail';detail:string;ms:number;count?:number|null;incidents?:Incident[]}[]};
 type Tab='team'|'keywords'|'notes'|'activity'|'health';
 type NoteSettings={enabled:boolean;direction:'received'|'sent'|'both';skipCategories:string[];testContact:string;disabledReason?:string;updatedBy?:string;updatedAt?:string};
 type NoteRun={finishedAt:string;trigger:string;results:{email:string;status:string;posted?:number;matched?:number;lookups?:number;failed?:number;detail?:string}[]};
@@ -144,13 +145,17 @@ function ActivityView({request}:{request:Request}) {
  </div>;
 }
 
-function HealthView({request}:{request:Request}) {
+function HealthView({request,onCount}:{request:Request;onCount?:(count:number|null)=>void}) {
  const [data,setData]=useState<Health|null>(null);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
  async function run() {
   setBusy(true);setError('');
-  try {setData(await request('admin-health'));}
+  try {
+   const result:Health=await request('admin-health');
+   setData(result);
+   onCount?.(result.checks.find(check=>check.name==='Mailbox search')?.count??null);
+  }
   catch(failure) {setError(errorText(failure,'Health checks could not run.'));}
   finally {setBusy(false);}
  }
@@ -162,9 +167,12 @@ function HealthView({request}:{request:Request}) {
  }
  useEffect(()=>{void run();},[]);
  const summary=data?(['fail','warn','ok'] as const).map(status=>[status,data.checks.filter(check=>check.status===status).length] as const):[];
+ const search=data?.checks.find(check=>check.name==='Mailbox search');
+ const incidents=search?.incidents||[];
  return <div className="signature-fields">
   <div className="admin-toolbar">
-   <span>{data?summary.map(([status,count])=>count+' '+(status==='ok'?'passing':status==='warn'?(count===1?'warning':'warnings'):'failing')).join(' · '):''}</span>
+   <span>{data?summary.map(([status,count])=>count+' '+(status==='ok'?'passing':status==='warn'?(count===1?'warning':'warnings'):'failing')).join(' · '):''}
+    {!!search?.count&&<> · <span className="count-badge" aria-label={search.count+' active search incidents'}>{search.count} search {search.count===1?'incident':'incidents'}</span></>}</span>
    <span className="admin-actions">
     <button type="button" className="project-tag" onClick={()=>void sortNow()}>Run AI sorting now</button>
     <button type="button" className="project-tag" disabled={busy} onClick={()=>void run()}><RotateCcw size={14}/> {busy?'Checking…':'Run checks'}</button>
@@ -177,24 +185,34 @@ function HealthView({request}:{request:Request}) {
   {data&&<ul className="admin-health">{data.checks.map(check=><li key={check.name} className={'health-'+check.status}>
    <span className="health-dot" aria-hidden="true"/><div><b>{check.name}</b><small>{check.detail}</small></div>
    <small>{check.status==='ok'?'OK':check.status==='warn'?'Warning':'Failing'} · {check.ms} ms</small></li>)}</ul>}
+  {incidents.length>0&&<div className="admin-incidents">
+   <b>Active search incidents</b>
+   <ul className="admin-events">{incidents.map((incident,index)=><li key={index} className="warn">
+    <small>{when(incident.at)}</small> {incident.mailbox} · {incident.reason}</li>)}</ul>
+   {!!search?.count&&search.count>incidents.length&&<small>Showing {incidents.length} of {search.count}.</small>}
+  </div>}
+  <small>Incident email alerts are off by default. The server can enable them with SEARCH_HEALTH_EMAIL_ALERTS=true.</small>
   {data&&<small>Checked {when(data.checkedAt)}. Checks use your mailbox and the server keys. No secrets are shown.</small>}
  </div>;
 }
 
 export function AdminConsole({request,self,onClose,onChanged}:{request:Request;self:string;onClose:()=>void;onChanged?:()=>void}) {
  const [tab,setTab]=useState<Tab>('team');
+ const [incidentCount,setIncidentCount]=useState<number|null>(null);
+ useEffect(()=>{request('admin-incidents').then(data=>setIncidentCount(data.count??null)).catch(()=>setIncidentCount(null));},[]);
  const tabs:[Tab,string][]=[['team','Team'],['keywords','Sorting keywords'],['notes','HighLevel notes'],['activity','Activity and stats'],['health','Health checks']];
  return <div className="modal-back centered" onClick={onClose}>
   <section className="signature-settings admin-console" role="dialog" aria-modal="true" aria-label="Admin console" onClick={event=>event.stopPropagation()}
    onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();onClose();}}}>
    <header><b>Admin console</b><button type="button" className="icon" title="Close admin console" onClick={onClose}><X size={19}/></button></header>
    <div className="team-tabs admin-tabs" role="tablist">{tabs.map(([value,label])=><button key={value} type="button" role="tab" aria-selected={tab===value}
-    className={'project-tag'+(tab===value?' active':'')} onClick={()=>setTab(value)}>{label}</button>)}</div>
+    className={'project-tag'+(tab===value?' active':'')} onClick={()=>setTab(value)}>{label}
+    {value==='health'&&!!incidentCount&&<span className="count-badge" aria-label={incidentCount+' active search incidents'}>{incidentCount}</span>}</button>)}</div>
    {tab==='team'&&<TeamAccess embedded request={request} self={self} onClose={onClose} onChanged={onChanged}/>}
    {tab==='keywords'&&<Keywords request={request}/>}
    {tab==='notes'&&<NotesView request={request}/>}
    {tab==='activity'&&<ActivityView request={request}/>}
-   {tab==='health'&&<HealthView request={request}/>}
+   {tab==='health'&&<HealthView request={request} onCount={setIncidentCount}/>}
   </section>
  </div>;
 }

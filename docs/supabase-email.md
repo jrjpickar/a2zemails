@@ -14,7 +14,7 @@ If coverage is missing, older mail is still being indexed, body text is incomple
 2. Set **Functions-only** `MAIL_INDEX_DATABASE_URL` to the database connection URL. Use verified TLS and a compatible pooled endpoint for serverless deployment. Do not disable certificate checks or put this URL in `VITE_*`, browser code, logs, or source control. The server pool uses at most two connections per process and five-second connection/query timeouts.
 3. Connect as table owner for initial setup, or provision a dedicated backend login with schema USAGE and the necessary SELECT/INSERT/UPDATE/DELETE grants on the archive tables, plus an RLS policy restricted to that backend login. The older `mail_index` cache needs SELECT/INSERT/UPDATE. Keep `a2z_private` outside the Data API and browser roles.
 4. Configure `URL` and `BID_DRY_RUN_TOKEN` (32+ characters). Each active mailbox must be enrolled in Team and have a saved credential through Team, `GHL_IONOS_MAILBOX_PASSWORDS`, or the matching MCP mailbox environment settings. Without saved credentials, background fill skips that mailbox.
-5. Set `SENIOR_ADMIN_EMAILS` to the senior admins who should receive alerts. Alerts use the existing IONOS SMTP path with the authenticated/saved mailbox credential. Keep Netlify Blobs available: it stores alert incidents independently of PostgreSQL, plus the app's existing drafts and other state.
+5. Set `SENIOR_ADMIN_EMAILS` to the senior admins. Incident email alerts are off by default; they are sent only when `SEARCH_HEALTH_EMAIL_ALERTS=true`, through the existing IONOS SMTP path with the authenticated/saved mailbox credential. Keep Netlify Blobs available: it stores incidents independently of PostgreSQL, plus the app's existing drafts and other state.
 6. Deploy the application and Functions together when authorized. The scheduled index fill now queues every five minutes. First fill may need several runs; Search uses IONOS while it catches up. Existing Blobs/JSON indexes are not automatically copied.
 
 The migration uses a private schema and RLS without browser policies. A table-owner connection bypasses RLS. Existing IONOS server authentication plus parameterized, hashed mailbox keys isolate requests. This does not create Supabase Auth accounts. Backend credentials can access multiple mailboxes for sync and must remain private.
@@ -27,7 +27,13 @@ Readable body text includes quoted history. Downloads are bounded to 256 KiB per
 
 Atomic version checks prevent concurrent sync from overwriting newer cursors. A normal concurrent conflict retries later without raising an outage alert. Real sync failures are recorded.
 
-**Admin console > Health** now probes the Search database and reports coverage problems. A separate health check shows persistent fallback incidents, failed notifications, and health-store outages. Degraded searches or failed syncs trigger an email to configured senior admins. Messages include mailbox, reason, and time; no search query or email content. Atomic claims and a one-hour per-mailbox cooldown suppress parallel and repeated alerts, including after recovery. Failed notifications retry on a later incident after the cooldown. No alert transport means Health shows the limitation.
+**Admin console > Health** probes the Search database and reports coverage problems. The Mailbox search check lists active incidents (mailbox, reason, time) and the Health tab shows their count as a badge. Degraded searches or failed syncs are always recorded; no email is sent unless `SEARCH_HEALTH_EMAIL_ALERTS=true`, which is exact, trimmed, case-insensitive `true` only. When enabled, messages include mailbox, reason, and time to configured senior admins; no search query or email content. Incidents never store mail content or query text. Atomic claims and a one-hour per-mailbox cooldown suppress parallel and repeated incidents, whether or not email is enabled, including after recovery. With email enabled, failed notifications retry on a later incident after the cooldown. Email disabled records `notification: disabled`.
+
+## Search semantics after v2
+
+- Plain-text Search no longer matches category, date, or project id strings. Use the qualifiers and filters for those.
+- Body search is word-level. A term of 3 or more characters is a prefix match (`inv` finds `invoice`). Terms under 3 characters match whole words only. Quoted phrases match whole words, with no prefix.
+- Quoted reply history is not searchable in v2. Bodies over 20,000 characters are stored truncated and marked incomplete, so Search uses IONOS for them.
 
 ## What stays separate
 

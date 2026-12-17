@@ -2,6 +2,7 @@ import {getStore} from '@netlify/blobs';
 import {createHash,randomUUID} from 'node:crypto';
 import {dayOf} from './service.mjs';
 import {llmStatus,providerUsage} from './llm.mjs';
+import {removeIndexedAfterUpdate} from '../archive-index.mjs';
 
 // Allowlisted tool registry. Ask AI and the MCP server call the same entries.
 // Each tool: strict input schema, kind (read or write), where it is exposed, and run(ctx,args).
@@ -208,7 +209,14 @@ export const tools = [
   inputSchema:schema({ids:{type:'array',items:id,minItems:1,maxItems:50},folder:{type:'string',enum:['Archive','Inbox']}},['ids','folder']),
   preview:(args,ctx)=>({title:'Move '+args.ids.length+' email'+(args.ids.length===1?'':'s')+' to '+args.folder,detail:ctx.describe(args.ids)}),
   async run(ctx,args) {
-   for (const target of args.ids) await ctx.mailbox.update({id:target,action:'move',destination:args.folder});
+   const moves=[];
+   for (const target of args.ids) {
+    const input={id:target,action:'move',destination:args.folder};
+    const result=await ctx.mailbox.update(input);
+    if (result?.ok===true) moves.push(input);
+   }
+   // Sequential: each removal is bounded to 2 s inside the helper. Parallel removals could exhaust the DB pool.
+   for (const input of moves) await removeIndexedAfterUpdate({env:ctx.env,email:ctx.email,input});
    return {moved:args.ids.length};
   }},
  {name:'reminder_create',kind:'write',ai:true,mcp:false,

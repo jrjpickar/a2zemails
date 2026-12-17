@@ -14,6 +14,8 @@ import {RichMail,type MailBody} from './rich-mail';
 import {uploadLargeFile,LARGE_UPLOAD_LIMIT,type LargeFile} from './large-upload';
 import {AttachmentPreview,type AttachmentSource,type MailAttachment,type ForwardedAttachment} from './attachment-preview';
 import {useComposePosition} from './compose-position';
+import {MAX_BULK_SELECTION,bulkForeverConfirmText,bulkResultMessage,bulkToolbarState,clipBulkSelection,runBulk} from './bulk-actions';
+import type {BulkResult} from './bulk-actions';
 import {MessageText} from './message-text';
 import {AskAi,type AskRunner,type AskSource} from './ask-ai';
 import {RecipientInput,type Contact} from './recipient-input';
@@ -168,6 +170,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  const [signatureForm,setSignatureForm]=useState<Record<string,string>|null>(null);
  const [account,setAccount]=useState('');
  const [mailFolders,setMailFolders]=useState<string[]>([]);
+ const [bulkBusy,setBulkBusy]=useState(false);
  const [connection,setConnection]=useState(liveToken?'Connecting to IONOS…':'');
  const [mailboxIssue,setMailboxIssue]=useState('');
  const [sending,setSending]=useState(false);
@@ -477,7 +480,8 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  const searchScopeLabel=[scope.folder||'All folders',searchFilters.period==='any'?'Any time':searchFilters.period==='custom'?
   (scope.fromDate||'Any start')+' to '+(scope.toDate||'Any end'):'Last '+searchFilters.period+' days',
   {text:'Headers and body',from:'Sender',subject:'Subject',body:'Message body'}[scope.field]].join(' · ');
- useEffect(()=>{setAllSelected(false);cancelExport();},[nav,query,filter,projectFilter,searchKey]);
+ // Checked rows belong to the list on screen: clear them when the list's query or scope changes.
+useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,filter,projectFilter,searchKey]);
  function inFolder(message:Message, folder:string) {
   if (folder.startsWith(temperaturePrefix)) return message.folder==='Inbox'&&message.temperature===folder.slice(temperaturePrefix.length);
   if (folder.startsWith(customFolderPrefix)) return message.folder===folder.slice(customFolderPrefix.length);
@@ -628,7 +632,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
      resultsSeen+=hit.mail.length;
      if (indexCursor) setLimit(value=>value+hit.mail.length);
      const coverage=hit.coverage;
-     setIndexNote(coverage?'Indexed '+coverage.messages.toLocaleString()+' messages · '+coverage.complete+' of '+coverage.folders+' folders fully indexed.'+(hit.needsFallback?' Checking IONOS for missing coverage.':''):'');
+     setIndexNote(coverage?'Indexed '+coverage.messages.toLocaleString()+' messages · '+coverage.complete+' of '+coverage.folders+' folders fully indexed.'+(hit.needsFallback?(hit.reason==='body-incomplete'?' Some long or oversized message bodies are only partly searched in the archive index, so Search is also checking IONOS.':' Checking IONOS for missing coverage.'):''):'');
      if (hit.backend==='postgres'&&!hit.needsFallback) return;
     } catch(error) {
      if (revision!==searchRevision.current||controller.signal.aborted) return;
@@ -829,6 +833,49 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
   }
   setState(s=>({...s,mail:s.mail.map(m=>ids.includes(m.id)?rowActions(m,patch) as Message:m)}));
   return true;
+ }
+ const bulkState=bulkToolbarState({count:marked.length,folder:nav});
+ // Bulk read/unread/trash/forever over checked rows. Live: one request per id, bounded concurrency.
+ async function bulkMail(ids:string[],kind:'read'|'unread'|'trash'|'forever') {
+  if (bulkBusy) return;
+  const {chosen,skipped}=clipBulkSelection(ids);
+  if (!chosen.length) return;
+  const removes=kind==='trash'||kind==='forever';
+  const verb=kind==='read'?'marked read':kind==='unread'?'marked unread':kind==='trash'?'deleted':'deleted forever';
+  const clipNote=skipped.length?`. Only ${MAX_BULK_SELECTION} processed, ${skipped.length} still selected`:'';
+  if (!liveToken) {
+   if (kind==='forever') setState(s=>({...s,mail:s.mail.filter(m=>!chosen.includes(m.id))}));
+   else await change(chosen,kind==='read'?{unread:false}:kind==='unread'?{unread:true}:{folder:'Trash'});
+   setMarked(prev=>prev.filter(id=>!chosen.includes(id)));
+   setMobileRead(false);
+   setToast(bulkResultMessage({verb,ok:chosen.length,failed:0})+clipNote);
+   return;
+  }
+  const busy=removes?chosen.filter(id=>!moving.current.has(id)):chosen;
+  if (removes) busy.forEach(id=>moving.current.add(id));
+  const action=kind==='trash'?'move':kind==='forever'?'delete-forever':kind;
+  let result:BulkResult={ok:[],failed:[]};
+  setBulkBusy(true);
+  try {
+   result=await runBulk(busy,async id=>{
+    await liveRequest('update',{id,action,destination:kind==='trash'?'Trash':undefined});
+    if (removes) ++mailboxRevision.current;
+    setState(previous=>({...previous,mail:removes
+     ?previous.mail.filter(item=>item.id!==id)
+     :previous.mail.map(item=>item.id===id?rowActions(item,{unread:kind==='unread'}) as Message:item)}));
+   });
+  } finally {
+   if (removes) busy.forEach(id=>moving.current.delete(id));
+   setBulkBusy(false);
+  }
+  const okSet=new Set(result.ok);
+  setMarked(prev=>prev.filter(id=>!okSet.has(id)));
+  if (removes) setMobileRead(false);
+  setToast(bulkResultMessage({verb,ok:result.ok.length,failed:result.failed.length})+clipNote);
+  if (removes&&result.ok.length) {
+   await refreshing.current;
+   void refreshMailbox();
+  }
  }
  function open(m:Message){setSelected(m.id);setMobileRead(true);setMenu('');if(m.unread&&filter==='All mail')void change([m.id],{unread:false})}
  async function move(ids:string[],folder:string,{notSpam=false}:{notSpam?:boolean}={}) {
@@ -1297,14 +1344,14 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
    <button type="button" className="project-tag" disabled={!exportCount} onClick={downloadExportSoFar}>Download current rows</button>
    <button type="button" className="project-tag" onClick={cancelExport}>Cancel export</button></>}
  </div>
- <div className="list-toolbar">{marked.length?<><button onClick={()=>setMarked([])}>{marked.length} selected ×</button><button title="Archive selected" className="icon" onClick={()=>move(marked,'Archive')}><Archive size={16}/></button><button title="Delete selected" className="icon" onClick={()=>move(marked,'Trash')}><Trash2 size={16}/></button>{nav==='Spam'&&<button title="Not spam: move selected to Inbox" className="project-tag not-spam" onClick={()=>void move(marked,'Inbox',{notSpam:true})}><ShieldCheck size={14}/> Not spam</button>}</>:<><div className="tabs">{['All mail','Unread'].map(f=><button key={f} className={filter===f?'on':''} onClick={()=>{setFilter(f);setLimit(60)}} disabled={!!query}>{f}{f==='Unread'&&nav==='Inbox'&&<span>{unreadIncoming}</span>}</button>)}</div><button className={'icon '+(!['All mail','Unread'].includes(filter)?'accent':'')} title="Filter messages" onClick={()=>setMenu(menu==='filters'?'':'filters')}><SlidersHorizontal size={17}/></button></>}
+ <div className={'list-toolbar'+(bulkState.visible?' bulk-toolbar':'')}>{bulkState.visible?<div className="bulk-actions" role="toolbar" aria-label="Bulk actions for checked messages"><span className="bulk-count" role="status" aria-live="polite">{bulkState.label}</span><button type="button" className="project-tag" disabled={bulkBusy} aria-label={`Mark ${marked.length} selected as read`} onClick={()=>void bulkMail(marked,'read')}><MailOpen size={14}/> Mark read</button><button type="button" className="project-tag" disabled={bulkBusy} aria-label={`Mark ${marked.length} selected as unread`} onClick={()=>void bulkMail(marked,'unread')}><Mail size={14}/> Mark unread</button><button type="button" className="project-tag" disabled={bulkBusy} title={bulkState.deleteTitle} aria-label={`${bulkState.deleteTitle} (${marked.length})`} onClick={()=>{if(bulkState.deleteMode==='forever'){if(!window.confirm(bulkForeverConfirmText(marked.length)))return;void bulkMail(marked,'forever');}else void bulkMail(marked,'trash');}}><Trash2 size={14}/> {bulkState.deleteLabel}</button><button title="Archive selected" aria-label="Archive selected" className="icon" disabled={bulkBusy} onClick={()=>move(marked,'Archive')}><Archive size={16}/></button>{nav==='Spam'&&<button title="Not spam: move selected to Inbox" className="project-tag not-spam" onClick={()=>void move(marked,'Inbox',{notSpam:true})}><ShieldCheck size={14}/> Not spam</button>}<button type="button" className="project-tag" disabled={bulkBusy} onClick={()=>setMarked([])}>Clear</button></div>:<><div className="tabs">{['All mail','Unread'].map(f=><button key={f} className={filter===f?'on':''} onClick={()=>{setFilter(f);setLimit(60)}} disabled={!!query}>{f}{f==='Unread'&&nav==='Inbox'&&<span>{unreadIncoming}</span>}</button>)}</div><button className={'icon '+(!['All mail','Unread'].includes(filter)?'accent':'')} title="Filter messages" onClick={()=>setMenu(menu==='filters'?'':'filters')}><SlidersHorizontal size={17}/></button></>}
  {menu==='filters'&&<div className="popover filters">{['All mail','Unread','Starred','Attachments','Incoming','Urgent'].map(f=><button key={f} onClick={()=>{setFilter(f);setMenu('')}}>{f}{filter===f&&<Check size={14}/>}</button>)}</div>}</div>
  <div className="rows">
  {profile?.actor&&<div className="switch-banner" role="status">Viewing <b>{profile.name}</b> ({account}) as {profile.actor.name}. Actions here run as this mailbox. <button type="button" className="project-tag" onClick={()=>switchMailbox('')}>Back to my mailbox</button></div>}
  {liveToken&&!online&&<div className="offline-banner" role="status">You are offline. Showing mail already loaded. It refreshes when you reconnect.</div>}
  {mailboxIssue&&<div className="empty" role="alert">{mailboxIssue} <button type="button" className="project-tag" onClick={()=>void refreshMailbox()}>Retry mailbox</button></div>}
  {nav==='Drafts'&&!query?draftList.length?draftList.map(d=><button className="draft-row" key={d.id} disabled={saving} onClick={()=>reopenDraft(d.id)}><span className="tag rose">Draft</span><b>{d.subject||'(No subject)'}</b><span>{d.to||'No recipient'}</span></button>):<div className="empty">{draftSyncError||'No drafts yet.'}{draftSyncError&&<button className="project-tag" onClick={()=>void syncPreferences()}>Retry</button>}</div>:list.length?list.slice(0,limit).map((m,i)=><div key={m.id} className={'mail-row '+(m.id===currentRow?.id?'selected ':'')+(m.unread?'unread':'')}>
- <div className="row-side"><input type="checkbox" disabled={!!liveToken} aria-label={'Select '+m.subject} checked={marked.includes(m.id)} onChange={e=>setMarked(e.target.checked?[...marked,m.id]:marked.filter(x=>x!==m.id))}/><button className={'star '+(m.star?'starred':'')} disabled={!!liveToken&&m.id.startsWith('out-')} title={m.star?'Remove star':'Star message'} onClick={()=>change([m.id],{star:!m.star})}><Star size={14}/></button></div>
+ <div className="row-side"><input type="checkbox" disabled={!!liveToken&&m.id.startsWith('out-')} aria-label={'Select '+m.subject} checked={marked.includes(m.id)} onChange={e=>{if(e.target.checked&&marked.length>=MAX_BULK_SELECTION){setToast(`Selection limit is ${MAX_BULK_SELECTION}. Clear some rows first.`);return;}setMarked(prev=>e.target.checked?[...prev.filter(x=>x!==m.id),m.id]:prev.filter(x=>x!==m.id))}}/><button className={'star '+(m.star?'starred':'')} disabled={!!liveToken&&m.id.startsWith('out-')} title={m.star?'Remove star':'Star message'} onClick={()=>change([m.id],{star:!m.star})}><Star size={14}/></button></div>
  <button className="row-content" onClick={()=>open(m)}><div className="row-top"><span className={'avatar mini '+avatarColors[i%5]}>{initials(m.name)}</span><b>{m.folder==='Sent'?'To: '+m.to:m.name}</b><MessageTimestamp value={m.date}/></div><strong>{m.subject}</strong>{m.category==='Bid Invitations'&&<ItbMailboxLabel mailboxes={itbMailboxes[m.id]||[]}/>}<p>{m.body.replace(/\s+/g,' ')}</p><div className="row-foot">{tag(m)}{m.folder!=='Inbox'&&(m.folder==='Sent'&&liveToken?<span className={'tag delivery '+(deliveryLabels[m.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(m.delivery)}>{(deliveryLabels[m.delivery?.status||'sent']||deliveryLabels.sent)[0]}</span>:<span className="tag gray">{m.folder}</span>)}{m.files.length>0&&<span className="paper-count"><Paperclip size={13}/>{m.files.length}</span>}{m.unread&&<i className="unread-dot"/>}</div></button>
  {(!liveToken||!m.id.startsWith('out-'))&&<div className="row-mail-actions">
   <button type="button" className="icon" title={m.unread?'Mark as read':'Mark as unread'}

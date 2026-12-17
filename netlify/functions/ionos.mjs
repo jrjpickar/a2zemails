@@ -20,7 +20,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash }
 import { stagedAttachments, stagedFiles, CHUNK_BYTES, MAX_DOWNLOAD_BYTES, UPLOAD_REQUEST_LIMIT } from '../../server/staged-attachments.mjs';
 import { largeFileLinks,largeFileRefs,largeFilesEnabled,largeStorageFailure } from '../../server/large-file-links.mjs';
 import { indexCoverage,searchIndex } from '../../server/index-search.mjs';
-import {archiveStore,syncArchive} from '../../server/archive-index.mjs';
+import {archiveStore,removeIndexedAfterUpdate,syncArchive} from '../../server/archive-index.mjs';
 import {searchArchive,buildArchiveSearch} from '../../server/archive-search.mjs';
 import { REQUEST_LIMIT } from '../../server/mail-attachments.mjs';
 import { mailboxPreferences } from '../../server/mail-preferences.mjs';
@@ -398,6 +398,11 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     return reply({...activity,team:users.map(({email,name,status,admin:isAdmin})=>({email,name,status,admin:isAdmin}))});
    }
    if (action==='admin-health' && request.method==='GET') return reply(await healthChecks(healthFor(actor)));
+   // Lightweight count for the Health tab badge; avoids running every health probe when the console opens.
+   if (action==='admin-incidents' && request.method==='GET') {
+    const {count,incidents}=await searchHealth.check();
+    return reply({count,incidents});
+   }
    if (action==='admin-notes' && request.method==='GET') {
     return reply({settings:await notes.settings(),lastRun:await notes.lastRun(),
      setup:{writeToken:Boolean(env.GHL_CONVERSATIONS_PIT_TOKEN?.trim()),readToken:Boolean(env.GHL_CONTACTS_PIT_TOKEN?.trim()),ready:Boolean(notesSetup)}});
@@ -571,7 +576,8 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
        await archiveSync({email:login.email,mailbox,store,timeBudget:3000,pageSize:25,maxFolders:1});
        result=await searchArchive({email:login.email,input,query:store.query});
       }
-      if (result.needsFallback) await reportSearchHealth(login,result.reason==='body-incomplete'?'index-incomplete':result.reason);
+      // body-incomplete is by design (long bodies go to IONOS): not recorded as a health incident.
+      if (result.needsFallback) {if (result.reason!=='body-incomplete') await reportSearchHealth(login,result.reason);}
       else await searchHealth.recover(login.email);
       return reply({...result,backend:'postgres'});
      } catch(error) {
@@ -727,7 +733,13 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     }
     return reply({...result,draftCleanupFailed});
    }
-   if (action==='update' && request.method==='POST') return reply(await mailbox.update(await readInput(request,4096)));
+   if (action==='update' && request.method==='POST') {
+    const input=await readInput(request,4096);
+    const result=await mailbox.update(input);
+    // Signed-in mailbox only. Failures never change the reply (bounded to 2 s inside the helper).
+    if (result?.ok===true) await removeIndexedAfterUpdate({env,email:login.email,input,store:archiveFactory({env})});
+    return reply(result);
+   }
    return reply({error:'Unknown mailbox action.'},404);
   } catch(error) {
    if (['mail','mail-inbox','mail-folders','mail-folder','mail-labels'].includes(action) && !(error?.authenticationFailed||error?.code==='EAUTH'||error?.serverResponseCode==='AUTHENTICATIONFAILED')) {
