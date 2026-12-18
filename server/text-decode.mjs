@@ -17,7 +17,17 @@ export function decodeEntities(text) {
  });
 }
 
+// WHATWG maps latin1 and ascii labels to windows-1252, but some Node builds decode 0x80-0x9F as C1 controls.
+const cp1252High='€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ';
+const cp1252Labels=new Set(['windows-1252','cp1252','x-cp1252','iso-8859-1','latin1','l1','iso8859-1','us-ascii','ascii']);
+function decodeCp1252(bytes) {
+ let out='';
+ for (const byte of bytes) out+=byte>=0x80&&byte<=0x9f?cp1252High[byte-0x80]:String.fromCharCode(byte);
+ return out;
+}
+
 function attempt(bytes,label,fatal,stream) {
+ if (cp1252Labels.has(label)) return decodeCp1252(bytes);
  try {return new TextDecoder(label,{fatal,ignoreBOM:false}).decode(bytes,{stream});}
  catch {return null;}
 }

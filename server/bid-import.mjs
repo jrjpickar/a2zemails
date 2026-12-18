@@ -164,6 +164,9 @@ const httpsLink=value=>{
 const temperatures={cold:'Cold',warm:'Warm',hot:'Hot',vip:'VIP'};
 
 export function manualLeadFields(input) {
+ // Linked booking: the Desk copies address, project, due date and assignee from the parent opportunity.
+ const linkId=typeof input?.linkToOpportunityId==='string'?input.linkToOpportunityId.trim():'';
+ if (input?.linkToOpportunityId!==undefined&&!/^[A-Za-z0-9_:.-]{1,100}$/.test(linkId)) return {error:'Choose a valid opportunity to add this GC to.'};
  const lead={
   firstName:clean(input?.firstName,100),lastName:clean(input?.lastName,100),email:clean(input?.email,254).toLowerCase(),
   phone:clean(input?.phone,40),companyName:clean(input?.companyName,200),projectName:clean(input?.projectName,300),
@@ -177,12 +180,13 @@ export function manualLeadFields(input) {
   if (!/^1?\d{10}$/.test(digits)) return {error:'Enter a 10-digit phone number.'};
   lead.phone='+1'+digits.slice(-10);
  }
- if (!lead.address) return {error:'Job address is required.'};
+ if (!lead.address&&!linkId) return {error:'Job address is required.'};
  if (!lead.companyName) return {error:'Company name is required.'};
- if (!/^\d{4}-\d{2}-\d{2}$/.test(lead.dueDate)||Number.isNaN(Date.parse(lead.dueDate+'T00:00:00Z'))) return {error:'Enter a valid bid due date.'};
+ if (!linkId&&(!/^\d{4}-\d{2}-\d{2}$/.test(lead.dueDate)||Number.isNaN(Date.parse(lead.dueDate+'T00:00:00Z')))) return {error:'Enter a valid bid due date.'};
  if (lead.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(lead.email)) return {error:'Enter a valid email address.'};
  if (lead.planhubLink===null||lead.photosLink===null) return {error:'Links must start with https://.'};
  if (input?.multipleGcs!==undefined&&typeof input.multipleGcs!=='boolean') return {error:'Choose whether multiple GCs are bidding.'};
+ if (linkId&&(input?.multipleGcs!==true||(input?.other_gcs?.length||0)>0||input?.allowDuplicate!==undefined)) return {error:'Adding a GC to an opportunity cannot be combined with other GCs or a duplicate override.'};
  const other=input?.other_gcs??[];
  if (!Array.isArray(other)||other.length>20) return {error:'Choose up to 20 additional GCs.'};
  if (other.length&&input?.multipleGcs!==true) return {error:'Select Multiple GCs bidding to add other GCs.'};
@@ -205,7 +209,7 @@ export function manualLeadFields(input) {
  }
  const assigned=clean(input?.assignedUserEmail,254).toLowerCase();
  if (assigned&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(assigned)) return {error:'Choose a valid assigned user.'};
- Object.assign(lead,{multipleGcs:input?.multipleGcs===true,other_gcs:additional,...(assigned?{assignedUserEmail:assigned}:{})});
+ Object.assign(lead,{...(linkId?{linkToOpportunityId:linkId}:{}),multipleGcs:input?.multipleGcs===true,other_gcs:additional,...(assigned?{assignedUserEmail:assigned}:{})});
  return {lead};
 }
 
@@ -273,7 +277,7 @@ export async function bookManualLead({email,input,env,store=bidReportStore(),fet
  lead.assignedUserEmail ||= email.trim().toLowerCase();
  // The same lead from the same user maps to one id, so a double click or a retry cannot book twice.
  const id=hash(JSON.stringify(['manual',email.toLowerCase(),lead.address.toLowerCase(),lead.companyName.toLowerCase(),
-  lead.projectName.toLowerCase(),lead.dueDate]));
+  lead.projectName.toLowerCase(),lead.dueDate,...(lead.linkToOpportunityId?[lead.linkToOpportunityId]:[])]));
  const key='booking/'+hash(desk.locationId+':'+id);
  const reserved=await store.setJSON(key,{status:'pending',at:new Date().toISOString()},{onlyIfNew:true});
  if (!reserved.modified) return {status:409,error:'This lead was already submitted. Check the Estimating Desk before trying again.'};
@@ -284,7 +288,7 @@ export async function bookManualLead({email,input,env,store=bidReportStore(),fet
    body:JSON.stringify({requestedBy:email,id,locationId:desk.locationId,
     ...lead,planhubLink:lead.planhubLink||'',photosLink:lead.photosLink||'',
     // The Desk refuses a same address + company booking unless the user confirmed it.
-    ...(input?.allowDuplicate===true?{allowDuplicate:true}:{})}),
+    ...(input?.allowDuplicate===true&&!lead.linkToOpportunityId?{allowDuplicate:true}:{})}),
   });
   if (result.status===409) {
    // Nothing was booked: free the reservation so a confirmed retry can go through.

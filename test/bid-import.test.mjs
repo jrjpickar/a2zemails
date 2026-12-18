@@ -215,3 +215,27 @@ test('manual lead preserves bidding GCs and chosen assignee, defaults missing as
  assert.equal(options.status,200);assert.equal(options.self.email,'actor@example.test');assert.equal(options.users.length,2);
  assert.equal((await leadFormOptions({email:'actor@example.test',env,fetcher:async()=>new Response(null,{status:404})})).status,503);
 });
+
+test('Create New Lead links a GC to a parent opportunity through the Desk contract',async ()=>{
+ const {bookManualLead,manualLeadFields}=await import('../server/bid-import.mjs');
+ const keys=new Map();
+ const store={async setJSON(key,data,options){
+  if (options?.onlyIfNew&&keys.has(key)) return {modified:false};
+  keys.set(key,data);return {modified:true,etag:'e'};
+ },async delete(key){keys.delete(key);}};
+ const env={ESTIMATING_DESK_URL:'https://desk.example.test',ESTIMATING_DESK_IMPORT_SECRET:'x'.repeat(32),GHL_CONTACTS_PIT_TOKEN:'fixture',GHL_CONTACTS_LOCATION_ID:'loc'};
+ const sent=[];let mode='ok';
+ const fetcher=async (url,options)=>{sent.push(JSON.parse(options.body));
+  return mode==='409'?Response.json({error:'GC already on this job.',reason:'already_on_job'},{status:409}):Response.json({ok:true});};
+ const input={companyName:'New GC',phone:'714-555-0111',multipleGcs:true,other_gcs:[],linkToOpportunityId:'opp-1'};
+ assert.equal(manualLeadFields(input).lead.linkToOpportunityId,'opp-1','address and due date come from the parent');
+ assert.match(manualLeadFields({...input,allowDuplicate:true}).error,/duplicate override/);
+ assert.match(manualLeadFields({...input,multipleGcs:false}).error,/cannot be combined/);
+ assert.match(manualLeadFields({...input,linkToOpportunityId:'../x y'}).error,/valid opportunity/);
+ assert.match(manualLeadFields({companyName:'A',dueDate:'2026-12-20'}).error,/address/i,'unlinked rules unchanged');
+ assert.equal((await bookManualLead({email:'est@a2z.test',input,env,store,fetcher})).status,202);
+ assert.equal(sent[0].linkToOpportunityId,'opp-1');assert.equal('allowDuplicate' in sent[0],false);
+ mode='409';
+ const blocked=await bookManualLead({email:'est@a2z.test',input:{...input,companyName:'Other GC'},env,store,fetcher});
+ assert.equal(blocked.status,409);assert.equal(blocked.error,'GC already on this job.');
+});

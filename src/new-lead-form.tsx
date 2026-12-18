@@ -24,6 +24,15 @@ const reasonLabels:Record<string,string>={
  same_address_company:'Same address and company',same_address:'Same address',
  same_building:'Same building',same_project_name:'Same project name',
 };
+const norm=(value?:string)=>String(value||'').trim().toLowerCase().replace(/\s+/g,' ');
+const digits10=(value?:string)=>String(value||'').replace(/\D/g,'').slice(-10);
+// A match can take another GC only while it is open (not closed or lost).
+export const isOpenMatch=(match:DeskMatch)=>!!match.id&&!/^(closed|lost)\b/i.test(match.status||'')&&!/\b(closed|lost)\b/i.test(match.stage||'');
+// The GC is already on the parent when the company or phone matches what the Desk reported.
+export const alreadyOnParent=(match:DeskMatch,gc:{companyName?:string;phone?:string})=>{
+ const company=norm(gc.companyName),phone=digits10(gc.phone);
+ return (!!company&&company===norm(match.company))||(phone.length===10&&digits10(match.contact)===phone);
+};
 type Check={state:'idle'|'checking'|'done'|'error';matches:DeskMatch[];checked:number;partial?:boolean};
 
 // Create New Lead: the email pre-fills what it can; the user fixes the rest and submits once.
@@ -51,6 +60,8 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
  const [retry,setRetry]=useState(0);
  const [confirmNew,setConfirmNew]=useState(false);
  const [deskBlocked,setDeskBlocked]=useState(false);
+ const [linkTo,setLinkTo]=useState<DeskMatch|null>(null);
+ const [doneText,setDoneText]=useState('Lead sent to the Estimating Desk. It can take a minute to appear.');
  useEffect(()=>{dialog.current?.show();},[]);
  useEffect(()=>{
   const controller=new AbortController();
@@ -119,6 +130,17 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
  async function submit(event:FormEvent) {
   event.preventDefault();
   if (pending||done||optionsState!=='ready') return;
+  if (linkTo) {
+   if (!(values.companyName||'').trim()) {setError('Company name is required.');return;}
+   if (alreadyOnParent(linkTo,values)) {setError('This GC is already on '+linkTo.name+'.');return;}
+   const {address:_a,projectName:_p,dueDate:_d,planhubLink:_l,photosLink:_f,assignedUserEmail:_u,...gc}=values;
+   setPending(true);setError('');
+   try {await onSubmit({...gc,linkToOpportunityId:linkTo.id,multipleGcs:true,other_gcs:[]});
+    setDoneText('Added as another GC on '+(linkTo.name||linkTo.address||'the opportunity')+'.');setDone(true);}
+   catch(failure) {setError(failure instanceof Error?failure.message:'The GC could not be added.');}
+   finally {setPending(false);}
+   return;
+  }
   if (multipleGcs&&manualGc) {setError('Add or cancel the additional GC before sending.');return;}
   if (exact&&!confirmNew) {setError('Confirm this is a new bid before sending.');return;}
   setPending(true);setError('');
@@ -142,20 +164,24 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
    </span>
   </header>
   {!minimized&&(done?<div className="new-lead-body">
-   <p role="status">Lead sent to the Estimating Desk. It can take a minute to appear.</p>
+   <p role="status">{doneText}</p>
    <div className="qualified-bid-pages"><button type="button" className="send bid-action bid-action-primary" onClick={()=>dialog.current?.close()}>Close</button></div>
   </div>:<form className="new-lead-body" onSubmit={e=>void submit(e)}>
    {lookupContacts&&<ContactLookup lookup={lookupContacts} onPick={contact=>setValues(current=>({...current,
     firstName:contact.firstName||(!contact.lastName?contact.name:''),lastName:contact.lastName,
     companyName:contact.companyName,email:contact.email,phone:contact.phone,temperature:fieldOption(contact.temperature),
    }))}/>}
-   <DuplicateList check={check} onRetry={()=>setRetry(value=>value+1)}/>
+   {linkTo?<div className="new-lead-dupes warn" role="status">
+    <strong>Add GC to {linkTo.name||linkTo.address}</strong>
+    <p>Address, project and due date come from this opportunity{[linkTo.address,linkTo.projectName].filter(Boolean).length?' ('+[linkTo.projectName,linkTo.address].filter(Boolean).join(' · ')+')':''}. The Desk sets where this GC starts.</p>
+    <button type="button" className="link-button" disabled={pending} onClick={()=>{setLinkTo(null);setError('');}}>Create a separate opportunity instead</button>
+   </div>:<DuplicateList check={check} onRetry={()=>setRetry(value=>value+1)} onLink={match=>{setLinkTo(match);setError('');}}/>}
    <div className="new-lead-grid">
-    <label><span>Assigned user *</span><select required value={values.assignedUserEmail} disabled={optionsState!=='ready'}
+    {!linkTo&&<label><span>Assigned user *</span><select required value={values.assignedUserEmail} disabled={optionsState!=='ready'}
      onChange={event=>setValues({...values,assignedUserEmail:event.target.value})}>
      {users.map(user=><option key={user.email} value={user.email}>{user.name}{user.email===signedInUser.email?' (you)':''}</option>)}
-    </select></label>
-    {fields.map(field=><label key={field.key}><span>{field.label}{field.required&&' *'}</span>
+    </select></label>}
+    {fields.filter(field=>!linkTo||!['projectName','address','dueDate','planhubLink','photosLink'].includes(field.key)).map(field=><label key={field.key}><span>{field.label}{field.required&&' *'}</span>
      {field.options?<select value={values[field.key]||''} onChange={e=>setValues({...values,[field.key]:e.target.value})}>
        {field.options.map(option=><option key={option} value={option}>{option||'Not set'}</option>)}</select>
       :<input type={field.type||'text'} required={field.required} maxLength={field.type==='url'?2000:300}
@@ -164,9 +190,9 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
    </div>
    {optionsState==='loading'&&<p role="status">Loading assigned users…</p>}
    {optionsState==='error'&&<p role="alert">Lead options could not load from the Estimating Desk. <button type="button" className="link-button" onClick={()=>setOptionsRetry(value=>value+1)}>Retry</button></p>}
-   <label className="new-lead-confirm"><input type="checkbox" checked={multipleGcs} onChange={event=>setMultipleGcs(event.target.checked)}/>
+   <label className="new-lead-confirm"><input type="checkbox" checked={linkTo?true:multipleGcs} disabled={!!linkTo} onChange={event=>setMultipleGcs(event.target.checked)}/>
     Multiple GCs bidding</label>
-   {multipleGcs&&<fieldset className="new-lead-other-gcs"><legend>Additional GCs bidding</legend>
+   {multipleGcs&&!linkTo&&<fieldset className="new-lead-other-gcs"><legend>Additional GCs bidding</legend>
     <p>The Company name above is the primary GC. Add the other bidding GCs below.</p>
     {otherGcs.length>0&&<ul>{otherGcs.map((gc,index)=><li key={gc.contactId||gc.companyName}>
      <span><strong>{gc.companyName}</strong>{gc.email&&<small>{gc.email}</small>}</span>
@@ -189,18 +215,18 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
     </>}
     {otherGcs.length>=20&&<p role="status">20 additional GCs selected.</p>}
    </fieldset>}
-   {exact&&<label className="new-lead-confirm"><input type="checkbox" checked={confirmNew} onChange={e=>setConfirmNew(e.target.checked)}/>
+   {exact&&!linkTo&&<label className="new-lead-confirm"><input type="checkbox" checked={confirmNew} onChange={e=>setConfirmNew(e.target.checked)}/>
     This is a new bid, not a duplicate of an opportunity on the Desk.</label>}
    {error&&<p role="alert">{error}</p>}
    <div className="qualified-bid-pages">
     <button type="button" className="project-tag bid-action" disabled={pending} onClick={()=>dialog.current?.close()}>Cancel</button>
-    <button type="submit" className="send bid-action bid-action-primary" disabled={pending||optionsState!=='ready'||multipleGcs&&!!manualGc||(exact&&!confirmNew)}>{pending?'Sending…':'Send to Estimating Desk'}</button>
+    <button type="submit" className="send bid-action bid-action-primary" disabled={pending||optionsState!=='ready'||!linkTo&&(multipleGcs&&!!manualGc||(exact&&!confirmNew))}>{pending?'Sending…':linkTo?'Add as another GC':'Send to Estimating Desk'}</button>
    </div>
   </form>)}
  </dialog>;
 }
 
-function DuplicateList({check,onRetry}:{check:Check;onRetry:()=>void}) {
+function DuplicateList({check,onRetry,onLink}:{check:Check;onRetry:()=>void;onLink:(match:DeskMatch)=>void}) {
  if (check.state==='idle') return null;
  if (check.state==='error') return <div className="new-lead-dupes warn" role="status">
   Could not check the Estimating Desk for duplicates. <button type="button" className="link-button" onClick={onRetry}>Try again</button></div>;
@@ -215,6 +241,7 @@ function DuplicateList({check,onRetry}:{check:Check;onRetry:()=>void}) {
    <span className="dupe-name">{match.name||match.address||'Untitled opportunity'}</span>
    <span className="dupe-meta">{[match.projectName&&match.projectName!==match.name?match.projectName:'',match.company,
     match.address&&match.address!==match.name?match.address:'',match.stage||match.status].filter(Boolean).join(' · ')}</span>
+   {isOpenMatch(match)&&<button type="button" className="project-tag" aria-label={'Add as another GC on '+(match.name||match.address)} onClick={()=>onLink(match)}>Add as another GC</button>}
   </li>)}</ul>
  </div>;
 }

@@ -74,3 +74,79 @@ test('lead form blocks sending when Desk user options fail and enables a success
   await app.click(app.button('Retry'));assert.equal(app.button('Send to Estimating Desk').disabled,false);
  } finally {await app.close();}
 });
+
+const parent={id:'opp-1',source:'desk',name:'Synthetic Plaza',projectName:'Synthetic Project',address:'123 Example Ave',company:'Parent GC',contact:'Pat Parent 714-555-0100',stage:'New Lead',status:'open',reason:'same_address'};
+const dupes=matches=>async()=>({matches,checked:5});
+const settle=async()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,650));});
+
+test('Add as another GC shows only on open matches',async()=>{
+ const app=await setup({findDuplicates:dupes([parent,{...parent,id:'opp-2',name:'Lost Job',status:'lost'},{...parent,id:'opp-3',name:'Closed Job',status:'closed'},{...parent,id:'',name:'No Id'}])});
+ try {
+  await settle();
+  const buttons=[...document.querySelectorAll('button')].filter(b=>b.textContent==='Add as another GC');
+  assert.equal(buttons.length,1);assert.match(buttons[0].getAttribute('aria-label'),/Synthetic Plaza/);
+ } finally {await app.close();}
+});
+
+test('Add as another GC switches mode, locks Multiple GCs and sends linkToOpportunityId without allowDuplicate',async()=>{
+ const app=await setup({findDuplicates:dupes([parent])});
+ try {
+  await settle();await app.click(app.button('Add as another GC'));
+  assert.match(document.querySelector('.new-lead-dupes').textContent,/Add GC to Synthetic Plaza/);
+  assert.match(document.querySelector('.new-lead-dupes').textContent,/come from this opportunity/);
+  const multiple=[...document.querySelectorAll('label')].find(label=>label.textContent.includes('Multiple GCs bidding')).querySelector('input');
+  assert.equal(multiple.checked,true);assert.equal(multiple.disabled,true);
+  assert.equal(document.querySelector('fieldset'),null);
+  const names=[...document.querySelectorAll('label span')].map(span=>span.textContent);
+  assert.ok(!names.some(name=>/Job address|Bid due date|Project name|Assigned user/.test(name)),'parent fields are not editable');
+  const company=[...document.querySelectorAll('label')].find(label=>label.textContent.startsWith('Company name')).querySelector('input');
+  await app.input(company,'New GC');
+  await app.click(app.button('Add as another GC'));
+  assert.equal(app.posts.length,1);const sent=app.posts[0];
+  assert.equal(sent.linkToOpportunityId,'opp-1');assert.equal(sent.companyName,'New GC');
+  assert.equal(sent.multipleGcs,true);assert.deepEqual(sent.other_gcs,[]);
+  assert.equal('allowDuplicate' in sent,false);
+  assert.match(document.querySelector('[role="status"]').textContent,/Added as another GC on Synthetic Plaza/);
+  assert.doesNotMatch(document.body.textContent,/proposal/i);
+ } finally {await app.close();}
+});
+
+test('Add as another GC blocks a GC already on the parent by company or phone',async()=>{
+ const app=await setup({findDuplicates:dupes([parent])});
+ try {
+  await settle();await app.click(app.button('Add as another GC'));
+  const field=name=>[...document.querySelectorAll('label')].find(label=>label.textContent.startsWith(name)).querySelector('input');
+  await app.input(field('Company name'),'  parent gc ');
+  await app.click(app.button('Add as another GC'));
+  assert.equal(app.posts.length,0);assert.match(document.querySelector('[role="alert"]').textContent,/already on Synthetic Plaza/);
+  await app.input(field('Company name'),'Other GC');await app.input(field('Phone'),'(714) 555-0100');
+  await app.click(app.button('Add as another GC'));
+  assert.equal(app.posts.length,0);assert.match(document.querySelector('[role="alert"]').textContent,/already on/);
+ } finally {await app.close();}
+});
+
+test('Add as another GC shows the Desk error text on 409 and stays in link mode',async()=>{
+ const app=await setup({findDuplicates:dupes([parent]),
+  onSubmit:async()=>{throw Object.assign(new Error('Desk: this GC is already bidding on the job.'),{reason:'possible_duplicate'});}});
+ try {
+  await settle();await app.click(app.button('Add as another GC'));
+  const company=[...document.querySelectorAll('label')].find(label=>label.textContent.startsWith('Company name')).querySelector('input');
+  await app.input(company,'New GC');await app.click(app.button('Add as another GC'));
+  assert.equal(document.querySelector('[role="alert"]').textContent,'Desk: this GC is already bidding on the job.');
+  assert.ok(app.button('Add as another GC'),'still in link mode');
+  assert.equal(document.body.textContent.includes('not a duplicate of an opportunity'),false,'no override prompt');
+ } finally {await app.close();}
+});
+
+test('create-anyway path is unchanged when a duplicate exists',async()=>{
+ const exact={...parent,reason:'same_address_company'};
+ const app=await setup({findDuplicates:dupes([exact])});
+ try {
+  await settle();
+  assert.equal(app.button('Send to Estimating Desk').disabled,true);
+  const confirm=[...document.querySelectorAll('label')].find(label=>label.textContent.includes('not a duplicate')).querySelector('input');
+  await app.click(confirm);await app.click(app.button('Send to Estimating Desk'));
+  assert.equal(app.posts[0].allowDuplicate,true);assert.equal('linkToOpportunityId' in app.posts[0],false);
+  assert.equal(app.posts[0].address,'123 Example Ave');
+ } finally {await app.close();}
+});
