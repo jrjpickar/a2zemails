@@ -4,6 +4,7 @@ import {mcpMailboxLogin} from '../../server/mcp-mail-auth.mjs';
 import {teamDirectory} from '../../server/team-directory.mjs';
 import {createIonosMailbox,ionosConfig} from '../../server/ionos.mjs';
 import {mailboxPreferences} from '../../server/mail-preferences.mjs';
+import {MailboxSwitchError,resolveMailboxSwitch} from '../../server/mailbox-roles.mjs';
 import {dashboardQueues,commandCenterStats} from '../../src/model.mjs';
 import {stagedAttachments} from '../../server/staged-attachments.mjs';
 
@@ -29,7 +30,9 @@ export function createMailFeedHandler(env,{
  downloads=email=>stagedAttachments(email,getStore({name:'mcp-mail-downloads',consistency:'strong'})),
  directoryFactory=teamDirectory,
 }={}) {
- return async request=>{
+ // The mailbox a request opened is echoed in X-A2Z-Mailbox when the caller named one, so the Operations MCP can
+ // refuse a reply from an older Inbox that ignored the header and answered from the default mailbox.
+ const handle=async(request,opened)=>{
   if (!['GET','POST','DELETE'].includes(request.method)) return json({error:'Method not allowed.'},405);
   const url=new URL(request.url);
   const action=url.pathname.slice(base.length).replace(/^\//,'');
@@ -37,19 +40,33 @@ export function createMailFeedHandler(env,{
   const drafting=action==='draft'||proposalDraft;
   const login=mcpMailboxLogin(env,request,drafting?'MCP_MAIL_DRAFT_TOKEN':'MCP_MAIL_TOKEN');
   if (login.status) return json({error:login.status===401?'Unauthorized':'Mailbox feed is unavailable.'},login.status);
-  let {email}=login;
-  const {password}=login;
-  // A proposal draft may name another mailbox (a senior admin drafting for a teammate, checked in the Desk).
-  // The bearer token already passed. The mailbox must have access in the team directory: senior admins,
-  // IONOS_ALLOWED_MAILBOXES and mailboxes onboarded in Admin console > Team, minus offboarded ones.
-  // A draft is only stored, so no mailbox password is needed.
-  const requested=proposalDraft?(request.headers.get('x-a2z-draft-mailbox')||'').trim().toLowerCase():'';
+  let {email,password}=login;
+  // X-A2Z-Mailbox: the Operations MCP names the signed-in person's own mailbox, so each person reads and drafts only there.
+  // Without it the default mailbox (MCP_IONOS_EMAIL) is used, as before. The bearer token already passed.
+  // A proposal draft may also name another mailbox with X-A2Z-Draft-Mailbox (a senior admin drafting for a teammate, checked in the Desk).
+  const header=name=>(request.headers.get(name)||'').trim().toLowerCase();
+  const requested=header('x-a2z-mailbox')||(proposalDraft?header('x-a2z-draft-mailbox'):'');
   if (requested&&requested!==email) {
-   if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(requested)||requested.length>254) return json({error:'Invalid draft mailbox.'},400);
-   const access=await directoryFactory(env).access(requested,Date.now()).catch(()=>null);
-   if (!access?.allowed) return json({error:'That mailbox does not have Inbox access.'},403);
-   email=requested;
+   if (drafting) {
+    // A draft is only stored, so no mailbox password is needed. The mailbox must have access in the team directory:
+    // senior admins, IONOS_ALLOWED_MAILBOXES and mailboxes onboarded in Admin console > Team, minus offboarded ones.
+    if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(requested)||requested.length>254) return json({error:'Invalid draft mailbox.'},400);
+    const access=await directoryFactory(env).access(requested,Date.now()).catch(()=>null);
+    if (!access?.allowed) return json({error:'That mailbox does not have Inbox access.',code:'mailbox_switch'},403);
+    email=requested;
+    password=undefined;
+   } else {
+    // Reads open the named mailbox with its own saved password, under the same Team access rules as the email MCP.
+    // A refusal is returned. It never falls back to the default mailbox.
+    try {({email,password}=await resolveMailboxSwitch(env,directoryFactory(env),{email,password},requested));}
+    catch (error) {
+     if (error instanceof MailboxSwitchError) return json({error:error.message,code:'mailbox_switch'},error.status);
+     console.warn('[MCP] Mailbox access check could not complete.');
+     return json({error:'Mailbox feed is unavailable.'},503);
+    }
+   }
   }
+  if (requested) opened.email=email;
   const params=url.searchParams;
   try {
    if (drafting && request.method==='POST') {
@@ -138,6 +155,12 @@ export function createMailFeedHandler(env,{
    console.warn('[MCP] Mail read or export could not complete.');
    return json({error:'Mailbox request failed.'},502);
   }
+ };
+ return async request=>{
+  const opened={};
+  const response=await handle(request,opened);
+  if (opened.email) response.headers.set('x-a2z-mailbox',opened.email);
+  return response;
  };
 }
 export default createMailFeedHandler(process.env);

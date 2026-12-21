@@ -1017,3 +1017,64 @@ test('forwarding quoted plaintext produces readable HTML, safe links and embedde
  assert.equal(parsed.attachments.length,1);assert.deepEqual(parsed.attachments[0].content,image);
  assert.match(sent.html,new RegExp('cid:'+sent.attachments[0].cid.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
 });
+
+test('MCP mail feed opens only the mailbox the Operations MCP names, and never falls back to the default', async () => {
+ const {createMailFeedHandler}=await import('../netlify/functions/mail-feed.mjs');
+ const {mailboxPreferences}=await import('../server/mail-preferences.mjs');
+ const readToken='fixture-mail-read-token-at-least-32-characters';
+ const draftToken='fixture-mail-draft-token-at-least-32-characters';
+ const opened=[];
+ const records=new Map();
+ const store={
+  async get(key) {return records.get(key)?.data??null;},
+  async getMetadata(key) {return records.get(key)||null;},
+  async list({prefix}) {return {blobs:[...records.keys()].filter(key=>key.startsWith(prefix)).map(key=>({key}))};},
+  async setJSON(key,data,{metadata,onlyIfNew}={}) {if (onlyIfNew&&records.has(key)) return {modified:false};records.set(key,{data,metadata});return {modified:true};},
+  async delete(key) {records.delete(key);},
+ };
+ const handler=createMailFeedHandler({
+  A2Z_MODE:'live',MCP_MAIL_TOKEN:readToken,MCP_MAIL_DRAFT_TOKEN:draftToken,
+  MCP_IONOS_EMAIL:'owner@example.com',MCP_IONOS_PASSWORD:'owner-pass',IONOS_ALLOWED_MAILBOXES:'owner@example.com',
+  SENIOR_ADMIN_EMAILS:'owner@example.com',
+ },{
+  makeMailbox:config=>{opened.push(config.email);return {folders:async()=>[{path:'INBOX',owner:config.email}]};},
+  preferences:email=>mailboxPreferences(email,store),
+  // Team access: member is active with a saved password, nopass is active without one, gone was offboarded.
+  directoryFactory:()=>({
+   access:async email=>({allowed:['member@example.com','nopass@example.com'].includes(email),role:email==='owner@example.com'?'senior':'user'}),
+   credential:async email=>email==='member@example.com'?'member-pass':null,
+  }),
+ });
+ const read=mailbox=>handler(new Request('https://test.example/api/mcp/mail/folders',{
+  headers:{Authorization:'Bearer '+readToken,...(mailbox?{'x-a2z-mailbox':mailbox}:{})},
+ }));
+ // No header: the default mailbox, as before.
+ assert.equal((await (await read()).json()).folders[0].owner,'owner@example.com');
+ // A named person gets their own mailbox, opened with their own password.
+ const own=await read('Member@Example.com');
+ assert.equal(own.status,200);
+ assert.equal(own.headers.get('x-a2z-mailbox'),'member@example.com');
+ assert.equal((await own.json()).folders[0].owner,'member@example.com');
+ assert.equal((await read()).headers.get('x-a2z-mailbox'),null,'no echo when no mailbox was named');
+ opened.pop();
+ assert.deepEqual(opened,['owner@example.com','member@example.com']);
+ // Refusals never open the default mailbox instead.
+ const noPassword=await read('nopass@example.com');
+ assert.equal(noPassword.status,409);
+ assert.equal((await noPassword.json()).code,'mailbox_switch');
+ assert.equal((await read('gone@example.com')).status,403);
+ assert.equal((await read('not an email')).status,400);
+ assert.equal(opened.length,2,'no mailbox opened for a refused request');
+ // Drafts land in the named person's Drafts view, not the default mailbox.
+ const id='7269fce3-ae54-4d08-bd4c-618f4828ea13';
+ const draft=await handler(new Request('https://test.example/api/mcp/mail/draft',{
+  method:'POST',headers:{Authorization:'Bearer '+draftToken,'x-a2z-mailbox':'member@example.com'},body:JSON.stringify({id,body:'Hello'}),
+ }));
+ assert.equal(draft.status,200);
+ assert.ok(await mailboxPreferences('member@example.com',store).loadDraft(id));
+ assert.equal(await mailboxPreferences('owner@example.com',store).loadDraft(id),null);
+ const refused=await handler(new Request('https://test.example/api/mcp/mail/draft',{
+  method:'POST',headers:{Authorization:'Bearer '+draftToken,'x-a2z-mailbox':'gone@example.com'},body:JSON.stringify({id:'8269fce3-ae54-4d08-bd4c-618f4828ea13',body:'Hello'}),
+ }));
+ assert.equal(refused.status,403);
+});
