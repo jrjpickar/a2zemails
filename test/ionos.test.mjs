@@ -653,6 +653,41 @@ test('MCP Command Center exposes only authenticated aggregate stats', async () =
  assert.equal(reads,1);
 });
 
+test('MCP Command Center opens only the mailbox named in X-A2Z-Mailbox and says which one answered', async () => {
+ const {createCommandCenterHandler}=await import('../netlify/functions/command-center.mjs');
+ const token='test-only-a2z-command-center-reference-key';
+ const opened=[];
+ const handler=createCommandCenterHandler({
+  A2Z_MODE:'live',MCP_COMMAND_CENTER_TOKEN:token,MCP_IONOS_EMAIL:'owner@example.com',MCP_IONOS_PASSWORD:'owner-pass',
+  IONOS_ALLOWED_MAILBOXES:'owner@example.com',SENIOR_ADMIN_EMAILS:'owner@example.com',
+ },config=>{opened.push([config.email,config.imap.auth.pass]);return {async mail(){return {mail:[]};}};},()=>({
+  access:async email=>{if (email==='broken@example.com') throw new Error('directory down');return {allowed:email!=='gone@example.com'};},
+  credential:async email=>email==='member@example.com'?'member-pass':null,
+ }));
+ const read=(mailbox,key=token)=>handler(new Request('https://test.example/api/mcp/command-center',{
+  headers:{Authorization:'Bearer '+key,...(mailbox?{'x-a2z-mailbox':mailbox}:{})},
+ }));
+ const shared=await read();
+ assert.equal(shared.status,200);
+ assert.equal(shared.headers.get('x-a2z-mailbox'),null,'no echo when no mailbox was named');
+ const own=await read(' Member@Example.com');
+ assert.equal(own.status,200);
+ assert.equal(own.headers.get('x-a2z-mailbox'),'member@example.com');
+ assert.equal((await read('owner@example.com')).headers.get('x-a2z-mailbox'),'owner@example.com');
+ const expected=[['owner@example.com','owner-pass'],['member@example.com','member-pass'],['owner@example.com','owner-pass']];
+ assert.deepEqual(opened,expected);
+ // Refusals never open the default mailbox instead.
+ for (const [mailbox,status,code] of [['nopass@example.com',409,'mailbox_switch'],['gone@example.com',403,'mailbox_switch'],['not an email',400,'mailbox_switch'],['broken@example.com',503,undefined]]) {
+  const refused=await read(mailbox);
+  assert.equal(refused.status,status,mailbox);
+  const body=await refused.json();
+  assert.equal(body.code,code);
+  assert.equal(body.stats,undefined);
+ }
+ assert.equal((await read('member@example.com','x'.repeat(40))).status,401);
+ assert.deepEqual(opened,expected,'no mailbox opened for a refused request');
+});
+
 test('mail feed paginates oldest/newest by stable UID and rejects stale folder generations', async () => {
  const {createMailFeedHandler}=await import('../netlify/functions/mail-feed.mjs');
  const token='separate-fixture-token-for-mail-data-123';
