@@ -7,7 +7,7 @@ import {transformWithEsbuild} from 'vite';
 const source=await readFile(new URL('../src/new-lead-form.tsx',import.meta.url),'utf8');
 const transformed=await transformWithEsbuild(source,'new-lead-form.tsx',{jsx:'automatic'});
 const code=transformed.code.replace(/from ["'](react(?:\/jsx-runtime)?)["']/g,(_,specifier)=>'from '+JSON.stringify(import.meta.resolve(specifier)));
-const {NewLeadDialog}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const {NewLeadDialog,addFileLink}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const self={email:'signed-in@example.test',name:'Signed In Rep'},other={email:'other@example.test',name:'Other Rep'};
 const initial={companyName:'Primary GC',address:'123 Example Ave',dueDate:'2026-12-20',projectName:'Synthetic Project'};
 async function setup(overrides={}) {
@@ -149,4 +149,29 @@ test('create-anyway path is unchanged when a duplicate exists',async()=>{
   assert.equal(app.posts[0].allowDuplicate,true);assert.equal('linkToOpportunityId' in app.posts[0],false);
   assert.equal(app.posts[0].address,'123 Example Ave');
  } finally {await app.close();}
+});
+
+const link=char=>'https://inbox.example/.netlify/functions/ionos?action=lead-file&id='+char.repeat(43);
+test('lead form offers download links for PDF and ZIP files and sends them to the Desk',async()=>{
+ const urls={2:link('a'),3:link('b')};let fail=true;
+ const app=await setup({files:[{part:'2',name:'Plans.pdf'},{part:'3',name:'Specs.zip'},{part:'4',name:'photo.jpg'}],
+  createFileLink:async file=>{if (file.part==='3'&&fail) {fail=false;throw new Error('Storage is down.');}return urls[file.part];}});
+ try {
+  const buttons=()=>[...document.querySelectorAll('.new-lead-files button')];
+  assert.equal(buttons().length,2,'images are not offered');
+  await app.click(buttons()[0]);
+  assert.match(document.querySelector('.new-lead-files').textContent,/Added to PlanHub link/);
+  await app.click(buttons()[0]);
+  assert.match(document.querySelector('.new-lead-files [role="alert"]').textContent,/Storage is down/);
+  await app.click(app.button('Try again'));
+  await app.click(app.button('Send to Estimating Desk'));
+  assert.equal(app.posts[0].planhubLink,link('a')+','+'b'.repeat(43),'two files share one link');
+ } finally {await app.close();}
+});
+
+test('a download link never replaces a link the user already has',()=>{
+ const planhubLink='https://app.planhub.com/p/1';
+ assert.deepEqual(addFileLink({planhubLink},link('a')),{values:{planhubLink,photosLink:link('a')},field:'Photos link'});
+ assert.equal(addFileLink({planhubLink,photosLink:'https://box.com/x'},link('a')),null);
+ assert.equal(addFileLink({planhubLink:link('a')},link('a')).values.planhubLink,link('a'));
 });

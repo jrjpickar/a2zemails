@@ -49,7 +49,8 @@ export function bidImportSettings(env) {
   const secret=env.ESTIMATING_DESK_IMPORT_SECRET?.trim();
   return url.protocol==='https:'&&!url.username&&!url.password&&secret?.length>=32?
    {url:url.href,duplicatesUrl:new URL('/.netlify/functions/inbox-lead-duplicates',url).href,
-    optionsUrl:new URL('/.netlify/functions/inbox-lead-options',url).href,secret}:null;
+    optionsUrl:new URL('/.netlify/functions/inbox-lead-options',url).href,
+    proposalSentUrl:new URL('/.netlify/functions/inbox-proposal-sent',url).href,secret}:null;
  } catch {return null;}
 }
 
@@ -211,6 +212,25 @@ export function manualLeadFields(input) {
  if (assigned&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(assigned)) return {error:'Choose a valid assigned user.'};
  Object.assign(lead,{...(linkId?{linkToOpportunityId:linkId}:{}),multipleGcs:input?.multipleGcs===true,other_gcs:additional,...(assigned?{assignedUserEmail:assigned}:{})});
  return {lead};
+}
+
+// A proposal drafted by the Desk was sent: move its opportunity to Proposal Sent.
+// The Desk ignores a repeat, so one quick retry after a server or network error is safe.
+export async function markProposalSent({email,opportunityId,env,fetcher=fetch}) {
+ const settings=bidImportSettings(env),{desk}=bidLeadConfig(env);
+ if (!settings||!desk) return {status:'failed',error:'The Estimating Desk connection is not configured.'};
+ const signal=AbortSignal.timeout(18000);
+ for (let attempt=0;attempt<2&&!signal.aborted;attempt++) {
+  try {
+   const response=await fetcher(settings.proposalSentUrl,{method:'POST',headers:{Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'},
+    signal,body:JSON.stringify({requestedBy:email,locationId:desk.locationId,opportunityId})});
+   if (response.status===403) return {status:'failed',error:'This user has no Estimating Desk access.'};
+   const data=await response.json().catch(()=>null);
+   if (response.ok&&data?.ok===true) return {status:data.moved===true?'moved':'unchanged'};
+   if (response.status<500) break;
+  } catch { /* Retry once, then report. */ }
+ }
+ return {status:'failed',error:'The Estimating Desk did not confirm the move.'};
 }
 
 export async function leadFormOptions({email,env,fetcher=fetch}) {

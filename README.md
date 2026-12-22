@@ -162,6 +162,14 @@ To enable link uploads, create a **private R2 bucket** and a bucket-scoped token
 
 Keep the bucket private. Enable lifecycle cleanup for incomplete multipart uploads. If you configure expiry for completed objects, allow at least seven days after sending and sufficient time for saved drafts. Link uploads go straight from the browser to R2. IONOS receives a small email with URLs, and Netlify Functions do not handle the 1 GB file bytes.
 
+### Download links in Create New Lead
+
+When storage is configured, the Create New Lead form lists the PDF and ZIP files in the open email. **Create download link** copies the file (up to 96 MB) to the private bucket under `lead-files/` and puts a link in the PlanHub link field, or in Photos link when PlanHub link is in use. Several files share one link that opens a list. The link does not expire and works for anyone who has it. If the bucket has a lifecycle rule that deletes completed objects, exclude `lead-files/`. Delete an object to turn its link off.
+
+## Desk proposals move to Proposal Sent
+
+A draft saved by **Draft Email** in the Estimating Desk remembers its opportunity. When it is sent from the Inbox, the Inbox calls `inbox-proposal-sent` on the Desk with `ESTIMATING_DESK_IMPORT_SECRET`, and that opportunity moves to Proposal Sent in the Desk and GHL. Only the GC on that email moves. A job already at or past Proposal Sent, or closed, does not change. If the Desk does not confirm, the email is still sent and the send receipt says so. The sender needs Estimating Desk access. Deploy the Desk update first. Drafts saved before the update do not move a job.
+
 ## Bcc and HighLevel recipient lookup
 
 To, Cc, and Bcc each accept multiple addresses. Type an address and press Enter, choose a suggestion, or paste addresses separated by commas, semicolons, or newlines. Use **Bcc** in Compose for blind recipients. Bcc is saved with drafts and appears in your Sent copy, while outgoing SMTP uses it only in the delivery envelope. Reply All never adds Bcc recipients.

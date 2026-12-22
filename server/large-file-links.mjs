@@ -54,25 +54,30 @@ export function largeFilesEnabled(env) {
  return storageConfig(env)!==null;
 }
 
-export function largeFileLinks(env,email,dependencies={}) {
- const storage=storageConfig(env);
- if (!storage) throw new TypeError('Large file uploads are not configured for this deployment.');
- const Bucket=storage.bucket;
- const client=dependencies.client||new S3Client({
+export function downloadDisposition(name) {
+ return "attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,char=>'%'+char.charCodeAt(0).toString(16).toUpperCase());
+}
+
+export function storageClient(storage) {
+ return new S3Client({
   region:storage.region,endpoint:storage.endpoint,credentials:storage.credentials,
   // Path-style URLs keep the bucket name out of the hostname, which browsers lowercase. A mixed-case B2 bucket
   // name would otherwise break the signed upload URL.
   ...(storage.provider==='b2'?{forcePathStyle:true}:{}),
   requestChecksumCalculation:'WHEN_REQUIRED',responseChecksumValidation:'WHEN_REQUIRED',
  });
+}
+
+export function largeFileLinks(env,email,dependencies={}) {
+ const storage=storageConfig(env);
+ if (!storage) throw new TypeError('Large file uploads are not configured for this deployment.');
+ const Bucket=storage.bucket;
+ const client=dependencies.client||storageClient(storage);
  const sign=dependencies.sign||getSignedUrl;
  const owner=createHash('sha256').update(email.toLowerCase()).digest('hex');
  function locator(draft,file) {
   if (!uuid.test(draft||'')) throw new TypeError('Invalid draft ID.');
   return {Bucket,Key:'shared/'+owner+'/'+draft+'/'+file.id};
- }
- function downloadDisposition(name) {
-  return "attachment; filename*=UTF-8''"+encodeURIComponent(name).replace(/['()*]/g,char=>'%'+char.charCodeAt(0).toString(16).toUpperCase());
  }
  function uploadIdentifier(value) {
   if (typeof value!=='string'||!value||value.length>1024) throw new TypeError('Invalid upload session.');

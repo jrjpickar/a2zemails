@@ -85,7 +85,9 @@ export function createMailFeedHandler(env,{
      const pdf=Buffer.from(file.data,'base64');
      return !/\.pdf$/i.test(file.name)||pdf.subarray(0,5).toString('ascii')!=='%PDF-';
     }))) throw new TypeError('Attach one proposal PDF of 3 MB or less.');
-    const saved=await preferences(email).saveDraft({id,to,cc,bcc,subject,body,attachments},{createOnly:true});
+    const deskOpportunityId=proposalDraft?input?.deskOpportunityId??'':'';
+    if (typeof deskOpportunityId!=='string'||deskOpportunityId&&!/^[A-Za-z0-9_-]{1,128}$/.test(deskOpportunityId)) throw new TypeError('Invalid Desk opportunity.');
+    const saved=await preferences(email).saveDraft({id,to,cc,bcc,subject,body,attachments},{createOnly:true,deskOpportunityId});
     return saved?json({id,status:'draft_saved',...(proposalDraft?{attachmentCount:1,mailbox:email}:{})}):json({error:'A different draft already uses that ID.'},409);
    }
    if (drafting) return json({error:'Method not allowed.'},405);

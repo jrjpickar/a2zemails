@@ -1,7 +1,7 @@
 import {createSearchHealth} from '../../server/search-health.mjs';
 import {keywordCategory} from '../../src/model.mjs';
 import {sealBidScan} from '../../server/bid-scan-session.mjs';
-import {bidImportSettings,bidPreview,bookManualLead,findLeadDuplicates,leadFormOptions,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
+import {bidImportSettings,bidPreview,bookManualLead,findLeadDuplicates,leadFormOptions,markProposalSent,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
 import {findItbMailboxBatch} from '../../server/itb-mailboxes.mjs';
 import {dayInCalifornia,readBidReport,readBidScanActivity} from '../../server/bid-leads.mjs';
 import {contactsConfig,searchContacts,searchLeadContacts,mailboxTemperatures,temperatureConfig} from '../../server/ghl-contacts.mjs';
@@ -19,6 +19,7 @@ import nodemailer from 'nodemailer';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { stagedAttachments, stagedFiles, CHUNK_BYTES, MAX_DOWNLOAD_BYTES, UPLOAD_REQUEST_LIMIT } from '../../server/staged-attachments.mjs';
 import { largeFileLinks,largeFileRefs,largeFilesEnabled,largeStorageFailure } from '../../server/large-file-links.mjs';
+import { leadFileLinks,openLeadFiles } from '../../server/lead-file-links.mjs';
 import { indexCoverage,searchIndex } from '../../server/index-search.mjs';
 import {archiveStore,removeIndexedAfterUpdate,syncArchive} from '../../server/archive-index.mjs';
 import {searchArchive,buildArchiveSearch} from '../../server/archive-search.mjs';
@@ -75,7 +76,7 @@ async function readInput(request, limit) {
  catch { throw new TypeError('Invalid request body.'); }
 }
 
-export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead}={}) {
+export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead,leadFilesFactory=leadFileLinks}={}) {
  const enabled = env.A2Z_MODE==='live';
  const allowed = new Set((env.IONOS_ALLOWED_MAILBOXES||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean));
  const admins = seniorAdmins(env);
@@ -233,6 +234,14 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
   if (!ready) return reply({error:'Hosted IONOS is unavailable. Check the deployment settings.'},503);
   const origin = request.headers.get('origin');
   if (origin && origin!==url.origin) return reply({error:'Invalid request origin.'},403);
+  // Public on purpose: the link is saved on the Desk job and works for anyone who has it, like an emailed download link.
+  if (action==='lead-file' && request.method==='GET') {
+   try {return await openLeadFiles(url.searchParams.get('id'),()=>leadFilesFactory(env));}
+   catch(error) {
+    console.warn('[Lead files] Download could not open',{error:largeStorageFailure(error).name});
+    return reply({error:'The file could not open. Try again.'},502);
+   }
+  }
   if (request.method==='POST' && request.headers.get('content-type')!=='application/json') {
    return reply({error:'Expected a JSON request.'},415);
   }
@@ -704,6 +713,15 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
      throw error;
     }
    }
+   if (action==='lead-file-create' && request.method==='POST') {
+    const input=await readInput(request,8192);
+    const file=await leadFilesFactory(env).create({email:login.email,message:input?.id,part:input?.part,
+     load:()=>mailbox.attachment(input.id,input.part,MAX_DOWNLOAD_BYTES)});
+    if (!file) return reply({error:'This attachment is no longer available. Refresh the mailbox.'},404);
+    const link=new URL('/.netlify/functions/ionos',env.URL||url.origin);
+    link.search='action=lead-file&id='+file.id;
+    return reply({name:file.name,url:link.href});
+   }
    if (action==='attachment-chunk' && request.method==='POST') {
     const input=await readInput(request,4096);
     const chunk=await uploadsFactory(login.email).readChunk(input?.ticket,input?.fileId,input?.index,MAX_DOWNLOAD_BYTES);
@@ -721,7 +739,15 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     const uploaded=staged.length ? await uploadsFactory(login.email).resolve(input.id?.slice(4),staged) : [];
     const large=largeFileRefs(input?.largeFiles);
     const links=large.length ? await largeFileLinks(env,login.email).links(input.id?.slice(4),large) : [];
+    let deskOpportunityId='';
+    if (input.savedDraft===true) {
+     try {deskOpportunityId=await preferencesFactory(login.email).deskOpportunity(input.id.slice(4));}
+     catch {console.warn('[Desk] Could not check whether this draft is a Desk proposal.');}
+    }
     const result=await mailbox.send(input,uploaded,links);
+    // Never rejects: the email is already out, so a Desk problem is only reported.
+    const deskMove=deskOpportunityId?markProposalSent({email:actor.email,opportunityId:deskOpportunityId,env,fetcher})
+     .catch(()=>({status:'failed',error:'The Estimating Desk did not confirm the move.'})):null;
     await admin.record(login.email,'send');
     let draftCleanupFailed=false;
     if (input.savedDraft===true) {
@@ -731,7 +757,8 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     if (!draftCleanupFailed && (staged.length || input.savedDraft===true)) {
      try { await uploadsFactory(login.email).clean(input.id.slice(4)); } catch { /* SMTP has already accepted the message. */ }
     }
-    return reply({...result,draftCleanupFailed});
+    const desk=await deskMove;
+    return reply({...result,draftCleanupFailed,...(desk?{desk}:{})});
    }
    if (action==='update' && request.method==='POST') {
     const input=await readInput(request,4096);
@@ -765,6 +792,12 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
    if (action==='contacts') return reply({
     error:error instanceof TypeError?'Invalid contact search.':'HighLevel contacts are temporarily unavailable.',
    },error instanceof TypeError?400:502);
+   if (action==='lead-file-create') {
+    if (error instanceof TypeError) return reply({error:error.message},400);
+    const failure=largeStorageFailure(error);
+    console.warn('[Lead files] Link could not be created',{error:failure.name,status:failure.status});
+    return reply({error:'Could not create the download link. Try again.'},502);
+   }
    if (action?.startsWith('large-')) {
     if (error instanceof TypeError) return reply({error:error.message},400);
     const failure=largeStorageFailure(error);

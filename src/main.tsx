@@ -35,7 +35,7 @@ const temperatures=[['cold','Cold'],['warm','Warm'],['hot','Hot'],['vip','VIP']]
 type Temperature=typeof temperatures[number][0];
 type SearchCursor={path:string;before:number|null;generation:string|null};
 type Delivery={status:string;recipients:{address:string;action:string;status?:string;detail?:string;at?:string}[];updatedAt:string|null};
-type SendReceipt={subject:string;to:string[];accepted:string[];rejected:string[];sentSaved:boolean;live:boolean;id:string;thread:boolean};
+type SendReceipt={subject:string;to:string[];accepted:string[];rejected:string[];sentSaved:boolean;live:boolean;id:string;thread:boolean;desk?:{status:'moved'|'unchanged'|'failed';error?:string}};
 type Message={id:string;older?:boolean;delivery?:Delivery;temperature?:Temperature;thread:string;name:string;company:string;subject:string;date:string;body:string;sentSignatureImage?:string;needsBody?:boolean;files:string[];attachments?:MailAttachment[];due?:string;from:string;to:string;cc:string;bcc?:string;category:string;project:string;folder:string;unread:boolean;star:boolean;previousFolder?:string;headers:{messageId:string;references:string[]}};
 type Upload={name:string;data:string;size?:number};
 type StagedUpload={id:string;name:string;size:number};
@@ -137,7 +137,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  const [aiWriteOpen,setAiWriteOpen]=useState(false);
  const [smartReplies,setSmartReplies]=useState<{id:string;replies:string[]}|null>(null);
  const [smartBusy,setSmartBusy]=useState(false);
- useEffect(()=>{if(!sendReceipt||sendReceipt.rejected.length)return;const timer=window.setTimeout(()=>setSendReceipt(null),9000);return()=>window.clearTimeout(timer);},[sendReceipt]);
+ useEffect(()=>{if(!sendReceipt||sendReceipt.rejected.length||sendReceipt.desk?.status==='failed')return;const timer=window.setTimeout(()=>setSendReceipt(null),9000);return()=>window.clearTimeout(timer);},[sendReceipt]);
  const [teamOpen,setTeamOpen]=useState(false);
  const [olderCursors,setOlderCursors]=useState<Record<string,OlderCursor|null>>({});
  const [olderBusy,setOlderBusy]=useState(false);
@@ -1122,6 +1122,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   let sentSaved=true;
   let accepted:string[]=[];
   let draftCleanupFailed=false;
+  let desk:SendReceipt['desk'];
   if(liveToken){
    sendingRef.current=true;
    setSending(true);
@@ -1133,6 +1134,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
     accepted=result.accepted||[];
     sentSaved=result.sentSaved;
     draftCleanupFailed=result.draftCleanupFailed===true;
+    desk=result.desk;
    } catch(error){
     setToast(error instanceof Error?error.message:'IONOS could not send this message.');
     return;
@@ -1149,7 +1151,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   }
   setState(s=>({...s,mail:[m,...s.mail],drafts:s.drafts.filter(d=>d.id!==draft.id)}));setCompose(null);
   if (draftCleanupFailed) setToast('Message sent. Remove the saved draft manually.');
-  setSendReceipt({subject:draft.subject,to:recipients,accepted:liveToken?accepted:recipients,rejected,sentSaved:liveToken?sentSaved:true,live:Boolean(liveToken),id,thread:Boolean(draft.thread)});
+  setSendReceipt({subject:draft.subject,to:recipients,accepted:liveToken?accepted:recipients,rejected,sentSaved:liveToken?sentSaved:true,live:Boolean(liveToken),id,thread:Boolean(draft.thread),desk});
   if(!draft.thread){go('Sent');setSelected(id);setMobileRead(true)}
   // Swap the local copy for the IONOS Sent copy so its attachments can be opened.
   if (liveToken&&sentSaved) window.setTimeout(()=>{void (refreshing.current||Promise.resolve()).then(()=>refreshMailbox('Sent'));},2500);
@@ -1238,7 +1240,11 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   } catch {setToast('Could not read the signature image.');}
  }
  function newLeadLink(message:Message) {
-  return <button type="button" className="project-tag" onClick={()=>setLeadFor(message)}>
+  return <button type="button" className="project-tag" onClick={()=>{
+   setLeadFor(message);
+   // The form lists the email's files, which load with the body.
+   if (liveToken&&!message.attachments&&/:\d+:\d+$/.test(message.id)) void loadBody(message).catch(()=>{});
+  }}>
    <Plus size={14}/>Create New Lead</button>;
  }
  function newLeadDialog() {
@@ -1246,8 +1252,10 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   const content = bodies[leadFor.id];
   const body = content && 'body' in content ? content.body : leadFor.body;
   const project = projects.find(row => row.id === leadFor.project)?.name;
+  const files = (content && 'body' in content && content.attachments) || state.mail.find(row=>row.id===leadFor.id)?.attachments || leadFor.attachments;
   return <NewLeadDialog key={leadFor.id} initial={deskLeadFields(leadFor, body, project) as LeadFields}
    signedInUser={{email:profile?.actor?.email||account,name:profile?.actor?.name||profile?.name||userName}} loadOptions={loadLeadOptions}
+   files={files} createFileLink={hosted&&largeUploads?async file=>(await liveRequest('lead-file-create',{id:leadFor.id,part:file.part})).url:undefined}
    onClose={()=>setLeadFor(undefined)}
    onSubmit={async lead=>{await liveRequest('lead-create',lead);}}
    lookupContacts={contactLookup?lookupLeadContacts:undefined}
@@ -1490,6 +1498,8 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
    <li><Check size={13}/> {sendReceipt.live?'Accepted by IONOS for '+(sendReceipt.accepted.length||sendReceipt.to.length)+' recipient'+((sendReceipt.accepted.length||sendReceipt.to.length)===1?'':'s'):'Sent in sandbox'}: {(sendReceipt.accepted.length?sendReceipt.accepted:sendReceipt.to).join(', ')}</li>
    {sendReceipt.rejected.length>0&&<li className="bad"><X size={13}/> Rejected: {sendReceipt.rejected.join(', ')}</li>}
    {sendReceipt.live&&<li className={sendReceipt.sentSaved?'':'bad'}>{sendReceipt.sentSaved?<Check size={13}/>:<X size={13}/>} {sendReceipt.sentSaved?'Saved to Sent':'Could not save a copy to Sent'}</li>}
+   {sendReceipt.desk?.status==='moved'&&<li><Check size={13}/> Estimating Desk moved to Proposal Sent</li>}
+   {sendReceipt.desk?.status==='failed'&&<li className="bad"><X size={13}/> Estimating Desk not moved to Proposal Sent. {sendReceipt.desk.error} Check the job in the Desk.</li>}
    {sendReceipt.live&&<li className="muted">Delivery status shows on the message in Sent: Delivered, Delayed or Bounced.</li>}
   </ul>
   {sendReceipt.thread&&<button type="button" className="project-tag" onClick={()=>{go('Sent');setSendReceipt(null);}}>View in Sent</button>}

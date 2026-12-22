@@ -7,6 +7,7 @@ export type LeadSubmission=Record<string,string|boolean|AdditionalGc[]|undefined
 export type DeskMatch={id:string;source?:string;name:string;projectName?:string;address:string;company:string;contact?:string;stage?:string;status:string;reason:string};
 export type DuplicateQuery={address:string;companyName:string;projectName:string};
 type LeadContact={id:string;name:string;firstName:string;lastName:string;email:string;phone:string;companyName:string;address:string;temperature:string};
+export type LeadFile={part:string;name:string;size?:number};
 type Lookup=(query:string,signal:AbortSignal)=>Promise<LeadContact[]>;
 type Field={key:string;label:string;type?:string;required?:boolean;options?:string[]};
 const fields:Field[]=[
@@ -33,11 +34,27 @@ export const alreadyOnParent=(match:DeskMatch,gc:{companyName?:string;phone?:str
  const company=norm(gc.companyName),phone=digits10(gc.phone);
  return (!!company&&company===norm(match.company))||(phone.length===10&&digits10(match.contact)===phone);
 };
+// Create New Lead download links. Several files share one link, because each Desk link field holds one URL.
+const fileLink=/^(https:\/\/\S+\?action=lead-file&id=)([\w-]{43}(?:,[\w-]{43})*)$/;
+export function addFileLink(values:LeadFields,url:string):{values:LeadFields;field:string}|null {
+ const next=fileLink.exec(url);
+ for (const [key,field] of [['planhubLink','PlanHub link'],['photosLink','Photos link']]) {
+  const current=(values[key]||'').trim();
+  if (!current) return {values:{...values,[key]:url},field};
+  const saved=fileLink.exec(current);
+  if (!saved||!next||saved[1]!==next[1]) continue;
+  const ids=saved[2].split(',');
+  if (ids.includes(next[2])) return {values,field};
+  if (ids.length<10) return {values:{...values,[key]:current+','+next[2]},field};
+ }
+ return null;
+}
 type Check={state:'idle'|'checking'|'done'|'error';matches:DeskMatch[];checked:number;partial?:boolean};
 
 // Create New Lead: the email pre-fills what it can; the user fixes the rest and submits once.
 // Non-modal and draggable so the email behind it stays readable and copyable.
-export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupContacts,signedInUser,loadOptions}:{initial:LeadFields;lookupContacts?:Lookup;
+export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupContacts,signedInUser,loadOptions,files=[],createFileLink}:{initial:LeadFields;lookupContacts?:Lookup;
+ files?:LeadFile[];createFileLink?:(file:LeadFile)=>Promise<string>;
  signedInUser:LeadUser;loadOptions:(signal:AbortSignal)=>Promise<{users:LeadUser[];self:LeadUser}>;
  onSubmit:(lead:LeadSubmission)=>Promise<void>;onClose:()=>void;
  findDuplicates:(query:DuplicateQuery,signal:AbortSignal)=>Promise<{matches?:DeskMatch[];checked?:number;partial?:boolean}>}) {
@@ -61,6 +78,11 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
  const [confirmNew,setConfirmNew]=useState(false);
  const [deskBlocked,setDeskBlocked]=useState(false);
  const [linkTo,setLinkTo]=useState<DeskMatch|null>(null);
+ const [fileLinks,setFileLinks]=useState<Record<string,{state:'working'|'done'|'error';url?:string;text?:string}>>({});
+ const valuesRef=useRef(values);
+ valuesRef.current=values;
+ const planFiles=files.filter(file=>/\.(pdf|zip)$/i.test(file.name));
+ const creating=Object.values(fileLinks).some(item=>item.state==='working');
  const [doneText,setDoneText]=useState('Lead sent to the Estimating Desk. It can take a minute to appear.');
  useEffect(()=>{dialog.current?.show();},[]);
  useEffect(()=>{
@@ -127,9 +149,23 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
   if (!pending) dialog.current?.close();
  }
 
+ async function makeFileLink(file:LeadFile) {
+  if (!createFileLink||creating) return;
+  setFileLinks(current=>({...current,[file.part]:{state:'working'}}));
+  try {
+   const url=await createFileLink(file);
+   // The user may have typed while the file was copying, so use the current fields.
+   const added=addFileLink(valuesRef.current,url);
+   if (added) setValues(added.values);
+   setFileLinks(current=>({...current,[file.part]:{state:'done',url,text:added?'Added to '+added.field:'Both link fields are in use. Copy this link.'}}));
+  } catch(failure) {
+   setFileLinks(current=>({...current,[file.part]:{state:'error',text:failure instanceof Error?failure.message:'Could not create the download link.'}}));
+  }
+ }
+
  async function submit(event:FormEvent) {
   event.preventDefault();
-  if (pending||done||optionsState!=='ready') return;
+  if (pending||done||creating||optionsState!=='ready') return;
   if (linkTo) {
    if (!(values.companyName||'').trim()) {setError('Company name is required.');return;}
    if (alreadyOnParent(linkTo,values)) {setError('This GC is already on '+linkTo.name+'.');return;}
@@ -188,6 +224,15 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
         value={values[field.key]||''} onChange={e=>setValues({...values,[field.key]:e.target.value})}/>}
     </label>)}
    </div>
+   {createFileLink&&!linkTo&&planFiles.length>0&&<fieldset className="new-lead-files"><legend>PDF and ZIP files in this email</legend>
+    <p>Anyone with the link can download the file. The link does not expire.</p>
+    <ul>{planFiles.map(file=>{const item=fileLinks[file.part];return <li key={file.part}>
+     <span>{file.name}{item?.text&&<small role={item.state==='error'?'alert':'status'}>{item.text}</small>}</span>
+     {item?.state==='done'?<a className="project-tag" href={item.url} target="_blank" rel="noopener noreferrer">Open link</a>
+      :<button type="button" className="project-tag" disabled={creating||pending} aria-label={'Create download link for '+file.name} onClick={()=>void makeFileLink(file)}>
+       {item?.state==='working'?'Creating…':item?.state==='error'?'Try again':'Create download link'}</button>}
+    </li>;})}</ul>
+   </fieldset>}
    {optionsState==='loading'&&<p role="status">Loading assigned users…</p>}
    {optionsState==='error'&&<p role="alert">Lead options could not load from the Estimating Desk. <button type="button" className="link-button" onClick={()=>setOptionsRetry(value=>value+1)}>Retry</button></p>}
    <label className="new-lead-confirm"><input type="checkbox" checked={linkTo?true:multipleGcs} disabled={!!linkTo} onChange={event=>setMultipleGcs(event.target.checked)}/>
@@ -220,7 +265,7 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
    {error&&<p role="alert">{error}</p>}
    <div className="qualified-bid-pages">
     <button type="button" className="project-tag bid-action" disabled={pending} onClick={()=>dialog.current?.close()}>Cancel</button>
-    <button type="submit" className="send bid-action bid-action-primary" disabled={pending||optionsState!=='ready'||!linkTo&&(multipleGcs&&!!manualGc||(exact&&!confirmNew))}>{pending?'Sending…':linkTo?'Add as another GC':'Send to Estimating Desk'}</button>
+    <button type="submit" className="send bid-action bid-action-primary" disabled={pending||creating||optionsState!=='ready'||!linkTo&&(multipleGcs&&!!manualGc||(exact&&!confirmNew))}>{pending?'Sending…':linkTo?'Add as another GC':'Send to Estimating Desk'}</button>
    </div>
   </form>)}
  </dialog>;
