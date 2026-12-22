@@ -391,3 +391,48 @@ select, kbd, .project-tag, .gray, .attachments h3 span, .chips button { backgrou
 
 .forward-preview { margin:0 20px 16px; padding:12px; border:1px solid var(--line); border-radius:8px; flex-shrink:0; max-height:360px; overflow:auto; min-width:0; }
 .forward-preview > small { display:block; margin-bottom:10px; opacity:.7; }
+
+/* Email campaigns */
+.campaigns h2 { font-size: 15px; margin: 0; }
+.campaigns p { margin: 0; }
+.campaign-tabs { flex-wrap: wrap; margin: 12px 0 16px; }
+.campaign-builder > .project-tag, .campaign-builder > .campaign-confirm { justify-self: start; }
+.campaigns .empty { display: grid; gap: 12px; justify-items: center; }
+.campaigns .admin-stat.warn { color: var(--accent-text); }
+.campaign-content { display: grid; gap: 14px; font-size: 13px; }
+.campaigns .signature-fields { padding: 0; }
+.campaigns .project-tag, .campaign-admin .project-tag { margin-left: 0; min-height: 30px; padding: 5px 10px; cursor: pointer; }
+.campaigns .project-tag:disabled, .campaign-admin .project-tag:disabled, .campaigns .send:disabled, .campaign-admin .send:disabled { opacity: .5; cursor: not-allowed; }
+.campaigns [role="alert"], .campaign-late { color: var(--accent-text); font-weight: 650; }
+.campaigns input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), .campaigns select, .campaigns textarea,
+.campaign-admin input:not([type="checkbox"]), .campaign-admin select { min-width: 0; width: 100%; min-height: 34px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: var(--raised); font: inherit; }
+.campaign-panel { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--theme-radius); background: var(--surface); }
+.campaign-panel > header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.campaign-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.campaign-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end; }
+.campaign-grid label { display: grid; gap: 6px; font-size: 12px; }
+.campaign-days { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
+.signature-fields .campaign-days label, .signature-fields .campaign-check, .campaign-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.campaign-check input, .campaign-days input { width: 16px; height: 16px; flex: none; accent-color: var(--accent-text); }
+.campaign-list, .campaign-steps, .campaign-checks { list-style: none; margin: 0; padding: 0; }
+.campaign-list > li { border-bottom: 1px solid var(--line); }
+.campaign-list > li:last-child { border-bottom: 0; }
+.campaign-compact > li { padding: 5px 0; font-size: 12px; }
+.campaign-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 10px 4px; text-align: left; color: var(--ink); }
+.campaign-row > span:first-child { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.campaign-row small, .campaign-list small, .campaigns small, .campaign-admin small { color: var(--muted); }
+.campaign-row:hover { background: var(--hover); }
+.campaign-row .tag { flex: none; }
+.campaign-box { display: grid; gap: 10px; padding: 4px 4px 14px; }
+.campaign-reply, .campaign-template { display: grid; gap: 8px; padding: 12px 0; }
+.campaign-body { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 70ch; }
+.campaign-message { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+.campaign-steps { display: flex; flex-wrap: wrap; gap: 8px; }
+.campaign-steps [aria-current="step"] { outline: 2px solid currentColor; }
+.campaign-checks { display: grid; gap: 6px; }
+.campaign-confirm { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.admin-stat .campaign-missing { font-size: 13px; line-height: 24px; color: var(--muted); }
+.campaign-scroll { overflow-x: auto; }
+.signature-fields .campaign-reply-type, .campaign-reply-type { display: flex; align-items: center; gap: 8px; font-size: 12px; white-space: nowrap; }
+.campaign-reply-select { max-width: 180px; min-height: 28px; font-size: 12px; }
+.lead-prompt { width: 100%; height: 140px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--ink); font-size: 11px; }

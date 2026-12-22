@@ -10,6 +10,7 @@ import { MAX_STAGED_BYTES } from './staged-attachments.mjs';
 import { mailAttachments } from './mail-attachments.mjs';
 import { groqCategories } from './groq-classification.mjs';
 import { cloudflareConfig } from './cloudflare-ai.mjs';
+import { isComplaint, readReply, recipientIds } from './campaigns/signals.mjs';
 import { classify as classifyBase, keywordCategory, currentMessageText, projects, projectMatches } from '../src/model.mjs';
 
 // The project list in src/model.mjs is sandbox sample data (Harbor Point, Westfield, Riverside, Civic Center).
@@ -1095,6 +1096,54 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
      return {ok:true};
     } finally {lock.release();}
    } finally {imap.close();}
+  },
+  // Campaign copies go to Sent like any other mail, so replies thread in the normal inbox.
+  saveCopy(message) {return saveSent(message);},
+  // True, false, or an error when IONOS cannot answer. Used before deciding about an unknown send outcome.
+  sentCopyExists(messageHeaderId) {
+   return readConnection(async imap=>{
+    const folders=await imap.list();
+    const sent=folders.find(folder=>folder.specialUse==='\\Sent')||folders.find(folder=>folderAliases.get(folder.path.toLowerCase())==='Sent');
+    if (!sent) throw new Error('The Sent folder was not found.');
+    const lock=await imap.getMailboxLock(sent.path,{readOnly:true});
+    try {
+     const found=await imap.search({header:{'message-id':messageHeaderId}},{uid:true});
+     if (found===false) throw new Error('The Sent folder could not be searched.');
+     return found.length>0;
+    } finally {lock.release();}
+   });
+  },
+  // New Inbox mail that answers, bounces or complains about a campaign message. Read only, bounded, resumable by UID.
+  campaignSignals({uidValidity='',lastUid=0,since}) {
+   return readFolder('INBOX',async imap=>{
+    const generation=String(imap.mailbox.uidValidity),same=generation===uidValidity;
+    const result={uidValidity:generation,lastUid:same?lastUid:0,more:false,reports:[],replies:[],complaints:[]};
+    const found=await imap.search(same&&lastUid?{uid:(lastUid+1)+':*'}:{since:new Date(since)},{uid:true});
+    if (found===false) throw new Error('The Inbox could not be searched.');
+    const uids=found.filter(uid=>uid>result.lastUid).sort((a,b)=>a-b);
+    const page=uids.slice(0,200);
+    result.more=uids.length>page.length;
+    if (!page.length) return result;
+    const items=await imap.fetchAll(page,{uid:true,envelope:true,internalDate:true,headers:['references','in-reply-to','auto-submitted','precedence','x-autoreply','x-autorespond','content-type']},{uid:true});
+    const wanted=items.filter(item=>recipientIds(item.headers?.toString('utf8')).length||/multipart\/report/i.test(item.headers?.toString('utf8')||'')||
+     /mailer-daemon|postmaster/i.test(addressList(item.envelope?.from)));
+    for (const item of wanted) {
+     const row=await imap.fetchOne(item.uid,{uid:true,source:{maxLength:256*1024}},{uid:true});
+     if (!row?.source) continue;
+     const raw=row.source.toString('utf8'),headers=item.headers?.toString('utf8')||'';
+     const from=addressList(item.envelope?.from),subject=item.envelope?.subject||'',date=isoDate(item.internalDate);
+     if (isComplaint(raw)) {result.complaints.push({ids:recipientIds(raw),date});continue;}
+     const report=deliveryReport(raw,{from,subject});
+     if (report) {result.reports.push({...report,date});continue;}
+     const ids=recipientIds(headers);
+     if (!ids.length||from.toLowerCase()===config.email.toLowerCase()) continue;
+     const parsed=await parser(row.source,{skipImageLinks:true}).catch(()=>null);
+     result.replies.push(readReply({ids,headers,subject,sender:item.envelope?.from?.[0]?.address||'',date,messageId:item.envelope?.messageId||'',
+      inboxId:'INBOX:'+generation+':'+item.uid,text:parsed?.text||''}));
+    }
+    result.lastUid=page.at(-1);
+    return result;
+   });
   },
   async send(input, uploaded=[], links=[]) {
    const addresses = value => typeof value === 'string' ? value.split(/[,;]/).map(part=>part.trim()).filter(Boolean) : [];

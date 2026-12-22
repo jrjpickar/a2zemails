@@ -5,7 +5,7 @@ import {SearchFilters,defaultSearchFilters,type SearchFiltersValue} from './sear
 import {downloadMailCsv,mailCsvHeader,mailCsvRows} from './mail-csv.mjs';
 import React,{useEffect,useMemo,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {LayoutDashboard,ClipboardList,FolderKanban,Calculator,FileQuestion,HardHat,Receipt,Truck,Inbox,Send,FileText,Archive,Trash2,ShieldAlert,Plus,Search,SlidersHorizontal,PanelLeft,ChevronDown,ChevronLeft,Star,Paperclip,Reply,ReplyAll,Forward,MoreHorizontal,ArrowUpRight,Mail,Clock3,X,Check,Download,RotateCcw,MailOpen,Menu,ArrowRight,Moon,Palette,Settings2,Users,Sparkles,ShieldCheck} from 'lucide-react';
+import {Megaphone,Copy as CopyIcon,LayoutDashboard,ClipboardList,FolderKanban,Calculator,FileQuestion,HardHat,Receipt,Truck,Inbox,Send,FileText,Archive,Trash2,ShieldAlert,Plus,Search,SlidersHorizontal,PanelLeft,ChevronDown,ChevronLeft,Star,Paperclip,Reply,ReplyAll,Forward,MoreHorizontal,ArrowUpRight,Mail,Clock3,X,Check,Download,RotateCcw,MailOpen,Menu,ArrowRight,Moon,Palette,Settings2,Users,Sparkles,ShieldCheck} from 'lucide-react';
 import {categories,projects,seed,classify,matchProject,searchMail,initialState,threadFor,rowActions,appendSignature,dashboardQueues} from './model.mjs';
 import {deskLeadFields} from './desk-lead.mjs';
 import {NewLeadDialog,type LeadFields} from './new-lead-form';
@@ -20,16 +20,20 @@ import {MessageText} from './message-text';
 import {AskAi,type AskRunner,type AskSource} from './ask-ai';
 import {RecipientInput,type Contact} from './recipient-input';
 import {rememberedSession,hostedRequest,hostedStream,MailboxLogin,requestHighLevelContext,highLevelSignInNotice,switchMailbox,clearActiveMailbox} from './hosted';
+import type {CampaignReply} from './campaigns';
+import {replyTypes} from './campaign-ui';
+import {leadPrompt} from './lead-prompt.mjs';
 import {MailboxSwitcher,type MailboxRole} from './mailbox-switcher';
 import './style.css';
 import './theme.css';
 // Panels most people rarely open load on demand. A failed chunk (offline, or a deploy since the app opened) shows a notice instead of a blank screen.
-const panelImports={admin:()=>import('./admin-console'),bids:()=>import('./bid-import-report')};
+const panelImports={admin:()=>import('./admin-console'),bids:()=>import('./bid-import-report'),campaigns:()=>import('./campaigns')};
 function lazyPanel<P extends object>(load:()=>Promise<React.ComponentType<P>>) {
  return React.lazy(()=>load().then(component=>({default:component}),()=>({default:(()=><div className="empty" role="alert">This panel could not load. Check your connection, then reload the app.</div>) as React.ComponentType<P>})));
 }
 const AdminConsole=lazyPanel(()=>panelImports.admin().then(module=>module.AdminConsole));
 const BidImportReport=lazyPanel(()=>panelImports.bids().then(module=>module.BidImportReport));
+const CampaignsView=lazyPanel(()=>panelImports.campaigns().then(module=>module.CampaignsView));
 const resumeRefreshGap=60000;
 const temperatures=[['cold','Cold'],['warm','Warm'],['hot','Hot'],['vip','VIP']] as const;
 type Temperature=typeof temperatures[number][0];
@@ -498,6 +502,28 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   onEvent('replace',{text:data.answer});
   onEvent('done',{content:data.answer,model:data.model||null,sources:[],actions:[],degraded:data.excerptsOnly?'unavailable':null});
  };
+ // Campaign access and replies belong to the signed-in person. Any failure leaves the normal inbox as it was.
+ const [campaigns,setCampaigns]=useState<{canManage:boolean;replies:CampaignReply[]}>({canManage:false,replies:[]}),[promptText,setPromptText]=useState(false);
+ const campaignRequest=React.useCallback((op:string,input:object={})=>liveRequest('campaigns',{op,...input}),[liveToken]);
+ const loadCampaigns=React.useCallback(async()=>{
+  const {canManage}=await campaignRequest('access');
+  setCampaigns({canManage:canManage===true,replies:canManage===true?(await campaignRequest('replies',{limit:500})).replies:[]});
+ },[campaignRequest]);
+ useEffect(()=>{if (liveToken&&hosted&&account) void loadCampaigns().catch(()=>{});},[liveToken,account,loadCampaigns]);
+ const campaignReply=(message:Message)=>campaigns.replies.find(reply=>reply.inboxMailbox===account&&(reply.inboxId===message.id||(!!message.headers.messageId&&reply.messageId===message.headers.messageId)));
+ async function classifyReply(reply:CampaignReply,classification:string,message:Message) {
+  try {
+   await campaignRequest('classify',{messageId:reply.messageId,recipientId:reply.recipientId,classification});
+   setCampaigns(current=>({...current,replies:current.replies.map(item=>item===reply?{...item,classification}:item)}));
+   // A bid goes through the same form and approval as every other Estimating Desk lead.
+   if (classification==='bid_opportunity') setLeadFor(message);
+   else setToast('Reply type saved.');
+  } catch(error) {setToast(error instanceof Error?error.message:'The reply type did not save.');}
+ }
+ async function copyLeadPrompt() {
+  try {await navigator.clipboard.writeText(leadPrompt);setMenu('');setToast('Lead finder prompt copied. Paste it into Claude in your browser.');}
+  catch {setPromptText(true);}
+ }
  // Opens an email cited by Ask AI, even if it is older than the loaded window.
  function openSource(source:AskSource) {
   if (!mail.some(item=>item.id===source.id)) {
@@ -1288,7 +1314,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
  <aside className="sidebar">
  <div className="brand"><div className="mark">A<span>2</span>Z</div><div><strong>A2Z Construction</strong><small>OPERATIONS MAIL</small></div></div>
  <button className="compose" disabled={!!liveToken&&!account} onClick={()=>start()}><Plus size={19}/> Compose <kbd>C</kbd></button>
- <div className="nav">{groups.map(g=><section key={g.label}><h2>{g.label}</h2>{g.links.map(([label,Icon])=><button key={label} className={nav===label&&!query?'active':''} onClick={()=>go(label)}><Icon size={16}/><span>{label}</span>{label!=='Drafts'&&label!=='Command Center'&&label!=='Trash'&&label!=='Spam'&&unreadCounts[label]>0&&<b>{unreadCounts[label]}</b>}{label==='Drafts'&&draftList.length>0&&<b>{draftList.length}</b>}</button>)}</section>)}
+ <div className="nav">{groups.map(g=><section key={g.label}><h2>{g.label}</h2>{g.links.map(([label,Icon])=><button key={label} className={nav===label&&!query?'active':''} onClick={()=>go(label)}><Icon size={16}/><span>{label}</span>{label!=='Drafts'&&label!=='Command Center'&&label!=='Trash'&&label!=='Spam'&&unreadCounts[label]>0&&<b>{unreadCounts[label]}</b>}{label==='Drafts'&&draftList.length>0&&<b>{draftList.length}</b>}</button>)}{g.label==='WORKSPACE'&&campaigns.canManage&&<button className={nav==='Campaigns'&&!query?'active':''} onClick={()=>go('Campaigns')}><Megaphone size={16}/><span>Campaigns</span></button>}</section>)}
  {mailFeatures.temperatureFolders&&<section><h2>CONTACT TEMPERATURE</h2>{mailFeatures.temperatureUnavailable&&<small className="temperature-unavailable" role="status">HighLevel unavailable. Refresh to retry.</small>}{temperatures.map(([value,label])=>{
   const key=temperaturePrefix+value;
   const count=inbox.filter(message=>message.temperature===value&&message.unread).length;
@@ -1311,8 +1337,9 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   <input id="search" placeholder="Search mail, projects, attachments…" value={query} onChange={e=>{setQuery(e.target.value);setMobileRead(false);setLimit(60)}}/>{query?<button className="icon" title="Clear search" onClick={()=>setQuery('')}><X size={14}/></button>:<kbd>/</kbd>}</div><button className="theme-toggle" aria-label={theme==='dark'?'Switch to color mode':'Switch to dark mode'} onClick={()=>setTheme(theme==='dark'?'color':'dark')}>{theme==='dark'?<Moon size={15}/>:<Palette size={15}/>}<span>{theme==='dark'?'Dark mode':'Color mode'}</span></button><button className="demo-pill" onClick={()=>setMenu(menu==='sandbox'?'':'sandbox')}><i/> {liveToken?'IONOS':'Sandbox'} <ChevronDown size={12}/></button>
  {menu==='search-filters'&&<SearchFilters value={searchFilters} onChange={value=>{setSearchFilters(value);setLimit(60);}}
   folders={physicalFolders} current={currentSearchFolder} onClose={()=>{setMenu('');document.getElementById('search')?.focus();}}/>}
- {menu==='sandbox'&&<div className="popover sandbox-menu"><b>{liveToken?'IONOS Mail':'Sandbox mode'}</b><p>{liveToken?(account||connection):'Changes stay in this browser.'}</p><a className="project-tag" href={liveToken?'?sandbox=1':location.pathname}>{liveToken?'Open sandbox':'Return to live inbox'}</a>{liveToken?<button onClick={refreshCurrentView}>Refresh mailbox <kbd>⌘⇧R</kbd></button>:<button onClick={receive}><Inbox size={15}/> Simulate incoming mail</button>}<button disabled={!senderIdentities.length} onClick={openSignatures}><Settings2 size={15}/> Email signatures</button><button onClick={()=>{setHelp(true);setMenu('')}}>Keyboard shortcuts</button>{onSignOut&&<button onClick={()=>void onSignOut().catch(error=>setToast(error.message))}>Sign out</button>}</div>}</header>
- {nav==='Command Center'&&!query?<div className="dashboard">
+ {menu==='sandbox'&&<div className="popover sandbox-menu"><b>{liveToken?'IONOS Mail':'Sandbox mode'}</b><p>{liveToken?(account||connection):'Changes stay in this browser.'}</p><a className="project-tag" href={liveToken?'?sandbox=1':location.pathname}>{liveToken?'Open sandbox':'Return to live inbox'}</a>{liveToken?<button onClick={refreshCurrentView}>Refresh mailbox <kbd>⌘⇧R</kbd></button>:<button onClick={receive}><Inbox size={15}/> Simulate incoming mail</button>}{liveToken&&hosted&&(campaigns.canManage||(!!profile?.role&&profile.role!=='user'))&&<><button onClick={()=>void copyLeadPrompt()}><CopyIcon size={15}/> Copy lead finder prompt</button>{promptText&&<textarea className="lead-prompt" readOnly autoFocus aria-label="Lead finder prompt. Copy this text." value={leadPrompt} onFocus={event=>event.currentTarget.select()}/>}</>}<button disabled={!senderIdentities.length} onClick={openSignatures}><Settings2 size={15}/> Email signatures</button><button onClick={()=>{setHelp(true);setMenu('')}}>Keyboard shortcuts</button>{onSignOut&&<button onClick={()=>void onSignOut().catch(error=>setToast(error.message))}>Sign out</button>}</div>}</header>
+ {nav==='Campaigns'&&!query&&campaigns.canManage?<React.Suspense fallback={<div className="empty" role="status">Loading campaigns…</div>}><CampaignsView request={campaignRequest} account={account} lookup={contactLookup?lookupLeadContacts:undefined}
+  onOpenReply={reply=>openSource({id:reply.inboxId,subject:reply.subject,from:reply.sender,fromName:reply.company||reply.sender,date:reply.receivedAt,excerpt:reply.excerpt,folder:'Inbox'} as AskSource)} onClassified={()=>void loadCampaigns().catch(()=>{})}/></React.Suspense>:nav==='Command Center'&&!query?<div className="dashboard">
  <h1>Command Center</h1>
  <div className="mail-export-toolbar">
   <button type="button" className="project-tag" disabled={exportCount!==null} onClick={()=>void exportSelection(true)}><Download size={16}/> Export Inbox CSV</button>
@@ -1388,7 +1415,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
  <footer className="list-footer">{nav==='Drafts'&&!query?draftList.length+' drafts':list.length+' messages'} <span>•</span> {liveToken?connection:'Local sandbox'}</footer>
  </section>
  <section className="reader">{currentRow?<><div className="reader-tools"><button className="icon back" title="Back to messages" onClick={()=>setMobileRead(false)}><ChevronLeft size={19}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Archive" onClick={()=>move([currentRow.id],'Archive')}><Archive size={18}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title={currentRow.folder==='Trash'?'Delete forever':'Move to Trash'} onClick={()=>currentRow.folder==='Trash'?setDeleteTarget(currentRow):void move([currentRow.id],'Trash')}><Trash2 size={18}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title={currentRow.unread?'Mark read':'Mark unread'} onClick={()=>change([currentRow.id],{unread:!currentRow.unread})}>{currentRow.unread?<MailOpen size={18}/>:<Mail size={18}/>}</button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Move message" onClick={()=>setMenu(menu==='move'?'':'move')}><MoreHorizontal size={20}/></button>{currentRow.folder==='Spam'&&<button className="project-tag not-spam" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Not spam: move to Inbox" onClick={()=>void move([currentRow.id],'Inbox',{notSpam:true})}><ShieldCheck size={14}/> Not spam</button>}{currentRow.folder!=='Inbox'&&currentRow.folder!=='Sent'&&currentRow.folder!=='Spam'&&<button className="icon" title="Restore message" onClick={()=>move([currentRow.id],currentRow.previousFolder==='Sent'?'Sent':'Inbox')}><RotateCcw size={17}/></button>}{menu==='move'&&<div className="popover move">{['Inbox','Sent','Archive','Trash','Spam'].filter(f=>f!==currentRow.folder).map(f=><button key={f} onClick={()=>move([currentRow.id],f)}>Move to {f}</button>)}</div>}<span className="tool-space"/><span className="position">{list.findIndex(m=>m.id===currentRow.id)+1} of {list.length}</span><button className="icon next" title="Previous message" disabled={list[0]===currentRow} onClick={()=>{const p=list[list.indexOf(currentRow)-1];if(p)open(p)}}><ChevronLeft size={18}/></button><button className="icon next next-right" title="Next message" disabled={list.at(-1)===currentRow} onClick={()=>{const p=list[list.indexOf(currentRow)+1];if(p)open(p)}}><ChevronLeft size={18}/></button></div>
- <div className="reader-scroll"><div className="reader-content"><div className="subject-line"><h2>{currentRow.subject}</h2>{currentRow.category==='Bid Invitations'&&<ItbMailboxLabel mailboxes={itbMailboxes[currentRow.id]||[]}/>}<button className={'star '+(currentRow.star?'starred':'')} disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Toggle message star" onClick={()=>change([currentRow.id],{star:!currentRow.star})}><Star size={20}/></button></div><div className="reader-tags">{newLeadLink(currentRow)}{tag(currentRow)}{currentRow.folder==='Sent'&&liveToken&&<span className={'tag delivery '+(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(currentRow.delivery)}>{(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[0]}{currentRow.delivery?.recipients.some(item=>item.action==='failed')&&': '+currentRow.delivery.recipients.filter(item=>item.action==='failed').map(item=>item.address||'see bounce in Inbox').join(', ')}</span>}{project&&<button className="project-tag" onClick={()=>{go('Active Projects');setProjectFilter(project.id)}}><FolderKanban size={13}/>{project.name}</button>}</div>
+ <div className="reader-scroll"><div className="reader-content"><div className="subject-line"><h2>{currentRow.subject}</h2>{currentRow.category==='Bid Invitations'&&<ItbMailboxLabel mailboxes={itbMailboxes[currentRow.id]||[]}/>}<button className={'star '+(currentRow.star?'starred':'')} disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Toggle message star" onClick={()=>change([currentRow.id],{star:!currentRow.star})}><Star size={20}/></button></div><div className="reader-tags">{newLeadLink(currentRow)}{tag(currentRow)}{(()=>{const reply=campaignReply(currentRow);return reply&&<><span className="tag gold" title={'Reply to a campaign from '+reply.mailbox}>Campaign: {reply.campaign}</span><select className="campaign-reply-select" aria-label="Campaign reply type" value={reply.classification} onChange={event=>void classifyReply(reply,event.target.value,currentRow)}>{replyTypes.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></>;})()}{currentRow.folder==='Sent'&&liveToken&&<span className={'tag delivery '+(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(currentRow.delivery)}>{(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[0]}{currentRow.delivery?.recipients.some(item=>item.action==='failed')&&': '+currentRow.delivery.recipients.filter(item=>item.action==='failed').map(item=>item.address||'see bounce in Inbox').join(', ')}</span>}{project&&<button className="project-tag" onClick={()=>{go('Active Projects');setProjectFilter(project.id)}}><FolderKanban size={13}/>{project.name}</button>}</div>
  <div className="sender"><span className="avatar sand">{initials(currentRow.name)}</span><div><b>{currentRow.name}</b><span className="from"> &lt;{currentRow.from}&gt;</span><small>To: {currentRow.to}{currentRow.cc&&' · Cc: '+currentRow.cc}{currentRow.folder==='Sent'&&currentRow.bcc&&' · Bcc: '+currentRow.bcc}</small></div><MessageTimestamp value={currentRow.date}/></div>
    {renderAttachments([currentRow,...newest.slice().reverse()])}
  {currentRow.due&&<div className="deadline"><div className="deadline-icon"><Clock3 size={19}/></div><div><b>Bid submission deadline</b><span>{day(currentRow.due+'T12:00:00')}</span></div><span className="tag gold">Open bid</span></div>}

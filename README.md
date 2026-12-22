@@ -296,6 +296,12 @@ Ask AI uses the same Groq reasoning model as the A2Z MCP (`openai/gpt-oss-120b`,
 
 Sent attachments: messages you just sent open their attachments from the IONOS Sent copy, and the app swaps in that copy a few seconds after sending. File parts without a file name now show as attachments.
 
+## Email campaigns
+
+Approved people can send paced bulk email from approved mailboxes. It is off by default. See [Email campaigns](docs/email-campaigns.md) for deployment, limits and safety rules.
+
+One mailbox that fails or times out does not stop the AI sorter, search index sync or campaign worker for the others. Mailboxes the AI sorter could not reach in one run go first in the next.
+
 ## HighLevel email notes
 
 At each 9 AM and 3 PM run, new emails whose sender (received) or recipient (sent) is an existing HighLevel contact get a short AI summary posted as an internal comment in that contact's conversation. Summaries keep prices, amounts and dates and leave out attachments. Contacts are matched by exact email only and are never created. Each address is looked up once and cached for 7 days (misses for 1 day), 20 addresses per search. An email is posted once per contact even if several mailboxes received it. Turn it on in **Admin console > HighLevel notes** and choose received, sent or both, and categories to skip.

@@ -29,6 +29,7 @@ import { createHighLevelLogin } from '../../server/ghl-sso.mjs';
 import { ImapFlow } from 'imapflow';
 import { createIonosMailbox, ionosConfig } from '../../server/ionos.mjs';
 import { seniorAdmins, teamDirectory } from '../../server/team-directory.mjs';
+import {CAMPAIGN_REQUEST_LIMIT,createCampaignService} from '../../server/campaigns/service.mjs';
 import { MailboxSwitchError, mailboxAdmins, resolveMailboxSwitch, switchableMailboxes } from '../../server/mailbox-roles.mjs';
 
 const mailboxSignInError = 'Could not sign in. Use your full IONOS mailbox address and mailbox password. A2Z must also enable the mailbox for direct sign-in.';
@@ -76,7 +77,7 @@ async function readInput(request, limit) {
  catch { throw new TypeError('Invalid request body.'); }
 }
 
-export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead,leadFilesFactory=leadFileLinks}={}) {
+export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead,leadFilesFactory=leadFileLinks,campaignsFactory=createCampaignService}={}) {
  const enabled = env.A2Z_MODE==='live';
  const allowed = new Set((env.IONOS_ALLOWED_MAILBOXES||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean));
  const admins = seniorAdmins(env);
@@ -182,12 +183,14 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     if (!run) return {status:'warn',detail:'No run yet. Next run at '+(pacificTime().hour<sortHours[0]?'9 AM':pacificTime().hour<sortHours[1]?'3 PM':'9 AM tomorrow')};
     const failed=run.results.filter(item=>item.status==='failed');
     const skipped=run.results.filter(item=>item.status==='skipped');
+    const deferred=run.results.filter(item=>item.status==='deferred');
     const sorted=run.results.filter(item=>item.status==='ok').reduce((sum,item)=>sum+item.sorted,0);
     const ageHours=(Date.now()-Date.parse(run.finishedAt))/3600000;
     const detail='Last '+run.trigger+' run '+new Date(run.finishedAt).toLocaleString('en-US',{timeZone:'America/Los_Angeles',dateStyle:'medium',timeStyle:'short'})+
      ': '+sorted+' newly sorted'+(failed.length?'. Failed: '+failed.map(item=>item.email+' ('+item.detail+')').join(', '):'')+
-     (skipped.length?'. Skipped (no saved password): '+skipped.map(item=>item.email).join(', '):'');
-    return {status:failed.length||ageHours>20?'fail':skipped.length?'warn':'ok',detail};
+     (skipped.length?'. Skipped (no saved password): '+skipped.map(item=>item.email).join(', '):'')+
+     (deferred.length?'. Not reached, first in line next run: '+deferred.map(item=>item.email).join(', '):'');
+    return {status:failed.length||ageHours>20?'fail':skipped.length||deferred.length?'warn':'ok',detail};
    },
    'HighLevel email notes':async()=>{
     const settings=await notes.settings();
@@ -298,6 +301,14 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
    const actorName = access.namedByAdmin?access.name:(session.highLevel?.name||access.name);
    if (action==='mailboxes' && request.method==='GET') {
     return reply({role:access.role,mailboxes:access.role==='user'?[]:await switchableMailboxes(env,directory,actor.email)});
+   }
+   // Campaign permission belongs to the signed-in person, so this runs before any mailbox switch.
+   if (action==='campaigns' && request.method==='POST') {
+    let input;
+    try {input=await readInput(request,CAMPAIGN_REQUEST_LIMIT);}
+    catch(error) {return reply({error:error.message},400);}
+    const result=await campaignsFactory(env,{directory}).run(actor.email,input);
+    return reply(result.body,result.status);
    }
    let login = actor;
    const requested = request.headers.get('x-a2z-mailbox');
