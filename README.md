@@ -170,6 +170,16 @@ When storage is configured, the Create New Lead form lists the PDF and ZIP files
 
 A draft saved by **Draft Email** in the Estimating Desk remembers its opportunity. When it is sent from the Inbox, the Inbox calls `inbox-proposal-sent` on the Desk with `ESTIMATING_DESK_IMPORT_SECRET`, and that opportunity moves to Proposal Sent in the Desk and GHL. Only the GC on that email moves. A job already at or past Proposal Sent, or closed, does not change. If the Desk does not confirm, the email is still sent and the send receipt says so. The sender needs Estimating Desk access. Deploy the Desk update first. Drafts saved before the update do not move a job.
 
+## Test the Inbox and Estimating Desk together
+
+```bash
+scripts/test-integrations.sh          # all local tests and builds, about a minute; fake data, sends nothing
+scripts/test-integrations.sh --quick  # only the Inbox-to-Desk test, a few seconds
+A2Z_DESK_URL=https://your-desk.example scripts/test-integrations.sh --live  # read-only checks of the deployed sites
+```
+
+Set `A2Z_DESK_DIR` if the Desk code is not in `../desk-proposal-sent-wt`. The top of the script lists the other settings. `--live` creates, moves and emails nothing, so a real send, GHL move and file link still need a test by hand.
+
 ## Bcc and HighLevel recipient lookup
 
 To, Cc, and Bcc each accept multiple addresses. Type an address and press Enter, choose a suggestion, or paste addresses separated by commas, semicolons, or newlines. Use **Bcc** in Compose for blind recipients. Bcc is saved with drafts and appears in your Sent copy, while outgoing SMTP uses it only in the delivery envelope. Reply All never adds Bcc recipients.

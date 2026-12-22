@@ -9,16 +9,20 @@ export type DuplicateQuery={address:string;companyName:string;projectName:string
 type LeadContact={id:string;name:string;firstName:string;lastName:string;email:string;phone:string;companyName:string;address:string;temperature:string};
 export type LeadFile={part:string;name:string;size?:number};
 type Lookup=(query:string,signal:AbortSignal)=>Promise<LeadContact[]>;
-type Field={key:string;label:string;type?:string;required?:boolean;options?:string[]};
-const fields:Field[]=[
- {key:'projectName',label:'Project name'},
- {key:'address',label:'Job address',required:true},
- {key:'companyName',label:'Company name',required:true},
+type Field={key:string;label:string;type?:string;required?:boolean;options?:string[];wide?:boolean};
+const jobFields:Field[]=[
+ {key:'projectName',label:'Project name',wide:true},
+ {key:'address',label:'Job address',required:true,wide:true},
  {key:'dueDate',label:'Bid due date',type:'date',required:true},
+];
+const contactFields:Field[]=[
+ {key:'companyName',label:'Company name',required:true,wide:true},
  {key:'firstName',label:'First name'},{key:'lastName',label:'Last name'},
  {key:'email',label:'Email',type:'email'},{key:'phone',label:'Phone',type:'tel'},
  {key:'contactType',label:'Contact type',options:['','General Contractor','Homeowner']},
  {key:'temperature',label:'Temperature',options:['','Cold','Warm','Hot','VIP']},
+];
+const linkFields:Field[]=[
  {key:'planhubLink',label:'PlanHub link',type:'url'},{key:'photosLink',label:'Photos link',type:'url'},
 ];
 const reasonLabels:Record<string,string>={
@@ -79,6 +83,7 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
  const [deskBlocked,setDeskBlocked]=useState(false);
  const [linkTo,setLinkTo]=useState<DeskMatch|null>(null);
  const [fileLinks,setFileLinks]=useState<Record<string,{state:'working'|'done'|'error';url?:string;text?:string}>>({});
+ const headings=useId();
  const valuesRef=useRef(values);
  valuesRef.current=values;
  const planFiles=files.filter(file=>/\.(pdf|zip)$/i.test(file.name));
@@ -189,6 +194,13 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
   finally {setPending(false);}
  }
 
+ const renderField=(field:Field)=><label key={field.key} className={field.wide?'wide':undefined}><span>{field.label}{field.required&&' *'}</span>
+  {field.options?<select value={values[field.key]||''} onChange={e=>setValues({...values,[field.key]:e.target.value})}>
+    {field.options.map(option=><option key={option} value={option}>{option||'Not set'}</option>)}</select>
+   :<input type={field.type||'text'} required={field.required} maxLength={field.type==='url'?2000:300}
+     placeholder={field.type==='url'?'https://':undefined} value={values[field.key]||''} onChange={e=>setValues({...values,[field.key]:e.target.value})}/>}
+ </label>;
+
  return <dialog ref={dialog} className={'ask-ai-dialog new-lead-dialog'+(minimized?' minimized':'')} aria-label="Create New Lead"
   onClose={onClose} onKeyDown={keyDown} style={position?{left:position.left+'px',top:position.top+'px',right:'auto'}:undefined}>
   <header className="new-lead-header" onPointerDown={begin} onPointerMove={move} onPointerUp={end} onPointerCancel={end}
@@ -200,39 +212,45 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
    </span>
   </header>
   {!minimized&&(done?<div className="new-lead-body">
-   <p role="status">{doneText}</p>
-   <div className="qualified-bid-pages"><button type="button" className="send bid-action bid-action-primary" onClick={()=>dialog.current?.close()}>Close</button></div>
+   <p className="new-lead-done" role="status">{doneText}</p>
+   <div className="new-lead-actions"><button type="button" className="send bid-action bid-action-primary" onClick={()=>dialog.current?.close()}>Close</button></div>
   </div>:<form className="new-lead-body" onSubmit={e=>void submit(e)}>
-   {lookupContacts&&<ContactLookup lookup={lookupContacts} onPick={contact=>setValues(current=>({...current,
-    firstName:contact.firstName||(!contact.lastName?contact.name:''),lastName:contact.lastName,
-    companyName:contact.companyName,email:contact.email,phone:contact.phone,temperature:fieldOption(contact.temperature),
-   }))}/>}
    {linkTo?<div className="new-lead-dupes warn" role="status">
     <strong>Add GC to {linkTo.name||linkTo.address}</strong>
     <p>Address, project and due date come from this opportunity{[linkTo.address,linkTo.projectName].filter(Boolean).length?' ('+[linkTo.projectName,linkTo.address].filter(Boolean).join(' · ')+')':''}. The Desk sets where this GC starts.</p>
     <button type="button" className="link-button" disabled={pending} onClick={()=>{setLinkTo(null);setError('');}}>Create a separate opportunity instead</button>
    </div>:<DuplicateList check={check} onRetry={()=>setRetry(value=>value+1)} onLink={match=>{setLinkTo(match);setError('');}}/>}
-   <div className="new-lead-grid">
-    {!linkTo&&<label><span>Assigned user *</span><select required value={values.assignedUserEmail} disabled={optionsState!=='ready'}
-     onChange={event=>setValues({...values,assignedUserEmail:event.target.value})}>
-     {users.map(user=><option key={user.email} value={user.email}>{user.name}{user.email===signedInUser.email?' (you)':''}</option>)}
-    </select></label>}
-    {fields.filter(field=>!linkTo||!['projectName','address','dueDate','planhubLink','photosLink'].includes(field.key)).map(field=><label key={field.key}><span>{field.label}{field.required&&' *'}</span>
-     {field.options?<select value={values[field.key]||''} onChange={e=>setValues({...values,[field.key]:e.target.value})}>
-       {field.options.map(option=><option key={option} value={option}>{option||'Not set'}</option>)}</select>
-      :<input type={field.type||'text'} required={field.required} maxLength={field.type==='url'?2000:300}
-        value={values[field.key]||''} onChange={e=>setValues({...values,[field.key]:e.target.value})}/>}
-    </label>)}
-   </div>
-   {createFileLink&&!linkTo&&planFiles.length>0&&<fieldset className="new-lead-files"><legend>PDF and ZIP files in this email</legend>
-    <p>Anyone with the link can download the file. The link does not expire.</p>
-    <ul>{planFiles.map(file=>{const item=fileLinks[file.part];return <li key={file.part}>
-     <span>{file.name}{item?.text&&<small role={item.state==='error'?'alert':'status'}>{item.text}</small>}</span>
-     {item?.state==='done'?<a className="project-tag" href={item.url} target="_blank" rel="noopener noreferrer">Open link</a>
-      :<button type="button" className="project-tag" disabled={creating||pending} aria-label={'Create download link for '+file.name} onClick={()=>void makeFileLink(file)}>
-       {item?.state==='working'?'Creating…':item?.state==='error'?'Try again':'Create download link'}</button>}
-    </li>;})}</ul>
-   </fieldset>}
+   {!linkTo&&<section className="new-lead-section" aria-labelledby={headings+'-job'}>
+    <h3 id={headings+'-job'}>Job</h3>
+    <div className="new-lead-grid">
+     {jobFields.map(renderField)}
+     <label><span>Assigned user *</span><select required value={values.assignedUserEmail} disabled={optionsState!=='ready'}
+      onChange={event=>setValues({...values,assignedUserEmail:event.target.value})}>
+      {users.map(user=><option key={user.email} value={user.email}>{user.name}{user.email===signedInUser.email?' (you)':''}</option>)}
+     </select></label>
+    </div>
+   </section>}
+   <section className="new-lead-section" aria-labelledby={headings+'-contact'}>
+    <h3 id={headings+'-contact'}>Company and contact</h3>
+    {lookupContacts&&<ContactLookup lookup={lookupContacts} onPick={contact=>setValues(current=>({...current,
+     firstName:contact.firstName||(!contact.lastName?contact.name:''),lastName:contact.lastName,
+     companyName:contact.companyName,email:contact.email,phone:contact.phone,temperature:fieldOption(contact.temperature),
+    }))}/>}
+    <div className="new-lead-grid">{contactFields.map(renderField)}</div>
+   </section>
+   {!linkTo&&<section className="new-lead-section" aria-labelledby={headings+'-links'}>
+    <h3 id={headings+'-links'}>Links and files</h3>
+    <div className="new-lead-grid">{linkFields.map(renderField)}</div>
+    {createFileLink&&planFiles.length>0&&<fieldset className="new-lead-files"><legend>PDF and ZIP files in this email</legend>
+     <p>Anyone with the link can download the file. The link does not expire.</p>
+     <ul>{planFiles.map(file=>{const item=fileLinks[file.part];return <li key={file.part}>
+      <span>{file.name}{item?.text&&<small role={item.state==='error'?'alert':'status'}>{item.text}</small>}</span>
+      {item?.state==='done'?<a className="project-tag" href={item.url} target="_blank" rel="noopener noreferrer">Open link</a>
+       :<button type="button" className="project-tag" disabled={creating||pending} aria-label={'Create download link for '+file.name} onClick={()=>void makeFileLink(file)}>
+        {item?.state==='working'?'Creating…':item?.state==='error'?'Try again':'Create download link'}</button>}
+     </li>;})}</ul>
+    </fieldset>}
+   </section>}
    {optionsState==='loading'&&<p role="status">Loading assigned users…</p>}
    {optionsState==='error'&&<p role="alert">Lead options could not load from the Estimating Desk. <button type="button" className="link-button" onClick={()=>setOptionsRetry(value=>value+1)}>Retry</button></p>}
    <label className="new-lead-confirm"><input type="checkbox" checked={linkTo?true:multipleGcs} disabled={!!linkTo} onChange={event=>setMultipleGcs(event.target.checked)}/>
@@ -262,8 +280,8 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
    </fieldset>}
    {exact&&!linkTo&&<label className="new-lead-confirm"><input type="checkbox" checked={confirmNew} onChange={e=>setConfirmNew(e.target.checked)}/>
     This is a new bid, not a duplicate of an opportunity on the Desk.</label>}
-   {error&&<p role="alert">{error}</p>}
-   <div className="qualified-bid-pages">
+   <div className="new-lead-actions">
+    {error&&<p role="alert">{error}</p>}
     <button type="button" className="project-tag bid-action" disabled={pending} onClick={()=>dialog.current?.close()}>Cancel</button>
     <button type="submit" className="send bid-action bid-action-primary" disabled={pending||creating||optionsState!=='ready'||!linkTo&&(multipleGcs&&!!manualGc||(exact&&!confirmNew))}>{pending?'Sending…':linkTo?'Add as another GC':'Send to Estimating Desk'}</button>
    </div>

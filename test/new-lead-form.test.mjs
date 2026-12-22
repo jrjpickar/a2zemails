@@ -175,3 +175,17 @@ test('a download link never replaces a link the user already has',()=>{
  assert.equal(addFileLink({planhubLink,photosLink:'https://box.com/x'},link('a')),null);
  assert.equal(addFileLink({planhubLink:link('a')},link('a')).values.planhubLink,link('a'));
 });
+
+test('fields are grouped under headings, and a send error shows next to the Send button',async()=>{
+ const app=await setup({onSubmit:async()=>{throw new Error('Booking was not confirmed.');}});
+ try {
+  const groups=[...document.querySelectorAll('section')].map(section=>[document.getElementById(section.getAttribute('aria-labelledby')).textContent,
+   [...section.querySelectorAll('.new-lead-grid label>span')].map(span=>span.textContent)]);
+  assert.deepEqual(groups,[['Job',['Project name','Job address *','Bid due date *','Assigned user *']],
+   ['Company and contact',['Company name *','First name','Last name','Email','Phone','Contact type','Temperature']],
+   ['Links and files',['PlanHub link','Photos link']]]);
+  await app.click(app.button('Send to Estimating Desk'));
+  const actions=app.button('Send to Estimating Desk').parentElement;
+  assert.equal(actions.querySelector('[role="alert"]').textContent,'Booking was not confirmed.');
+ } finally {await app.close();}
+});
