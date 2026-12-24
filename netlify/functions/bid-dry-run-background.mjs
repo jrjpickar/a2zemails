@@ -1,14 +1,27 @@
 import {openBidScan,scanBearerMatches} from '../../server/bid-scan-session.mjs';
 import {mcpMailboxLogin} from '../../server/mcp-mail-auth.mjs';
 import {createIonosMailbox,ionosConfig} from '../../server/ionos.mjs';
+import {scanAllMailboxes} from '../../server/bid-scan-all.mjs';
+import {teamDirectory} from '../../server/team-directory.mjs';
 import {bidLeadConfig,dryRunBidLeads,withBidScanActivity} from '../../server/bid-leads.mjs';
 
-export function createBidDryRunHandler(env,makeMailbox=createIonosMailbox,run=dryRunBidLeads,activity=withBidScanActivity) {
+export function createBidDryRunHandler(env,makeMailbox=createIonosMailbox,run=dryRunBidLeads,activity=withBidScanActivity,{scanAll=scanAllMailboxes,directoryFactory=teamDirectory}={}) {
  return async request=>{
   if (request.method!=='POST') return new Response(null,{status:405});
   if (!scanBearerMatches(env,request)) return new Response(null,{status:401});
   const fromInbox=request.headers.get('content-type')==='application/json';
   const payload=fromInbox?await request.json().catch(()=>null):null;
+  if (payload?.all===true) {
+   if (env.A2Z_MODE!=='live') return new Response(null,{status:503});
+   try {
+    const results=await scanAll(env,{directory:directoryFactory(env),fresh:payload.fresh===true});
+    console.info('[Bid scan]',JSON.stringify(results.map(({status,waiting,detail})=>({status,waiting,detail}))));
+    return new Response(null,{status:204});
+   } catch(error) {
+    console.warn('[Bid scan] '+(/^bid_lead_[a-z_]+$/.test(error?.message||'')?error.message:'failed'));
+    return new Response(null,{status:502});
+   }
+  }
   const login=fromInbox?openBidScan(env,payload?.ticket):mcpMailboxLogin(env,request,'BID_DRY_RUN_TOKEN');
   if (!login||login.status) return new Response(null,{status:login?.status||401});
   try {

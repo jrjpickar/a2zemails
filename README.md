@@ -207,7 +207,7 @@ Use **Restore message** or the Move menu to recover an email. **Delete forever**
 
 ### Read-only Bid Lead Finder dry run
 
-This deployment adds an on-demand Netlify Background Function. It reads the preceding 30 days of **INBOX** directly from IONOS using read-only mailbox locks, extracts invite evidence with Gemini then Groq, and checks HighLevel opportunities across all pipelines and statuses in the configured location. It does not download attachments or change mail or HighLevel records. The Command Center shows the mailbox's checkpoint, skip reasons and skipped subjects. Completed dry runs remain available in Netlify Blobs. No PostgreSQL connection is needed.
+This deployment adds an on-demand Netlify Background Function. It reads the preceding 30 days of **INBOX** directly from IONOS using read-only mailbox locks, extracts invite evidence with Gemini then Groq, and checks HighLevel opportunities across all pipelines and statuses in the configured location. It does not download attachments or change mail or HighLevel records. Command Center lists the qualified leads. The `bid_scan_status` tool gives skip reasons. Completed dry runs remain available in Netlify Blobs. No PostgreSQL connection is needed.
 
 Configure the inbox site's **Production → Functions** environment.
 
@@ -224,11 +224,11 @@ Hosted inbox attachment downloads use 2 MiB chunks and support up to 96 MiB of d
 
 The initial Inbox loads 200 messages. Search queries IONOS across all readable mail folders and paginates matches by UID. It downloads readable body parts only when you open a result. Ask AI searches mailbox history using keywords from the question and supplies both AI providers with the selected message and up to six relevant excerpts. The assistant can look up old messages, and its answer reflects the excerpts retrieved for that question.
 
-**Scan last 30 days** in Command Center starts or resumes the read-only IONOS scan. **Download CSV** checks every live Desk pipeline again and exports qualified leads only, including the header row when none qualify. The CSV uses the Desk header order, UTF-8 BOM and Pacific-date filename. To test one email, use **Add to Estimating Desk → Qualify this email → Review and add → Confirm and add**. Only the final confirmation sends a booking.
+**Download CSV** checks every live Desk pipeline again and exports qualified leads only, including the header row when none qualify. The CSV uses the Desk header order, UTF-8 BOM and Pacific-date filename. To test one email, use **Add to Estimating Desk → Qualify this email → Review and add → Confirm and add**. Only the final confirmation sends a booking.
 
 Deploy `netlify/functions/inbox-lead-booking.js` from the separate Desk update ZIP to the Estimating Desk site. Set `ESTIMATING_DESK_IMPORT_SECRET` to the same new random secret of 32 or more characters in the Production Functions environments of **both sites**. Set `ESTIMATING_DESK_URL` on the inbox site to the HTTPS Desk site origin. The inbox's HighLevel PIT remains read-only. The Desk bridge checks its own access list and invokes the existing booking workflow, including standard Desk due-date and assignment behavior. If the booking result is uncertain, the inbox blocks a second attempt. Check the Desk before reimporting.
 
-The in-app bid scan is available to any signed-in address in `IONOS_ALLOWED_MAILBOXES`. Keep `BID_DRY_RUN_TOKEN` and the existing `SESSION_SECRET` set. The inbox hands the job a short-lived encrypted credential for the signed-in mailbox. Netlify Blobs store only progress and scan results, with separate state for each mailbox. `MCP_IONOS_EMAIL` applies to the legacy command-line scan and MCP endpoints. Command Center polls while a scan runs and shows pause or failure details.
+Bid scans run on their own. With `HERMES_WORKER_TOKEN` set, a local Hermes model on the A2Z tailnet reads the bid mail; see [docs/hermes-bid-scan.md](docs/hermes-bid-scan.md). Keep `BID_DRY_RUN_TOKEN` set. Netlify Blobs store progress and results separately for each mailbox. Command Center shows **Qualified bid leads** with the time of the last scan. Jose reads the same results through `bid_scan_status` and `bid_scan_leads`.
 
 ### Select all and export mail
 

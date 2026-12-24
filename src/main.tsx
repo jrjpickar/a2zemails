@@ -27,12 +27,12 @@ import {MailboxSwitcher,type MailboxRole} from './mailbox-switcher';
 import './style.css';
 import './theme.css';
 // Panels most people rarely open load on demand. A failed chunk (offline, or a deploy since the app opened) shows a notice instead of a blank screen.
-const panelImports={admin:()=>import('./admin-console'),bids:()=>import('./bid-import-report'),campaigns:()=>import('./campaigns')};
+const panelImports={admin:()=>import('./admin-console'),bids:()=>import('./qualified-bids'),campaigns:()=>import('./campaigns')};
 function lazyPanel<P extends object>(load:()=>Promise<React.ComponentType<P>>) {
  return React.lazy(()=>load().then(component=>({default:component}),()=>({default:(()=><div className="empty" role="alert">This panel could not load. Check your connection, then reload the app.</div>) as React.ComponentType<P>})));
 }
 const AdminConsole=lazyPanel(()=>panelImports.admin().then(module=>module.AdminConsole));
-const BidImportReport=lazyPanel(()=>panelImports.bids().then(module=>module.BidImportReport));
+const QualifiedBidLeads=lazyPanel(()=>panelImports.bids().then(module=>module.QualifiedBids));
 const CampaignsView=lazyPanel(()=>panelImports.campaigns().then(module=>module.CampaignsView));
 const resumeRefreshGap=60000;
 const temperatures=[['cold','Cold'],['warm','Warm'],['hot','Hot'],['vip','VIP']] as const;
@@ -904,11 +904,21 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   }
  }
  function open(m:Message){setSelected(m.id);setMobileRead(true);setMenu('');if(m.unread&&filter==='All mail')void change([m.id],{unread:false})}
+ // Checked rows that sit in Spam, in the Spam folder or in search results.
+ const spamMarked=marked.filter(id=>nav==='Spam'&&!query||list.some(m=>m.id===id&&m.folder==='Spam'));
+ async function markNotSpam(ids:string[]) {
+  if (bulkBusy) return;
+  setBulkBusy(true);
+  try {if (await change(ids,{folder:'Inbox'})) {
+   setMarked(prev=>prev.filter(id=>!ids.includes(id)));setMobileRead(false);
+   setToast(ids.length===1?'Marked not spam. Moved to Inbox':ids.length+' messages marked not spam. Moved to Inbox');
+  }} finally {setBulkBusy(false);}
+ }
  async function move(ids:string[],folder:string,{notSpam=false}:{notSpam?:boolean}={}) {
   setMenu('');
   if (!await change(ids,{folder})) return;
   setMarked([]);setMobileRead(false);
-  setToast(notSpam?(ids.length>1?ids.length+' messages marked not spam':'Marked not spam. Moved to Inbox'):folder==='Archive'?'Conversation archived':folder==='Trash'?'Moved to Trash':'Moved to '+folder);
+  setToast(notSpam?'Marked not spam. Moved to Inbox':folder==='Archive'?'Conversation archived':folder==='Trash'?'Moved to Trash':'Moved to '+folder);
  }
  async function deleteForever(message:Message) {
   if (message.folder!=='Trash') return;
@@ -1365,7 +1375,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
    <b>{message.subject}</b><small>{message.company||message.name}{message.due&&<> · <time dateTime={message.due}>Due {day(message.due+'T12:00:00')}</time></>}</small>
   </button>) : <p>{empty}</p>}
  </section>)}</div>
- {onSignOut&&liveToken&&<React.Suspense fallback={null}><BidImportReport token={liveToken}/></React.Suspense>}
+ {onSignOut&&liveToken&&<React.Suspense fallback={null}><QualifiedBidLeads token={liveToken}/></React.Suspense>}
  <section className="activity"><h2>Recent activity</h2>{[...mail].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,6).map(m=><button key={m.id} onClick={()=>{go('Inbox');open(m)}}>{tag(m)}<b>{m.subject}</b><span>{m.name}</span><ArrowRight size={16}/></button>)}</section></div>:
  <div className="workspace">
  <section className="message-list">
@@ -1379,7 +1389,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
    <button type="button" className="project-tag" disabled={!exportCount} onClick={downloadExportSoFar}>Download current rows</button>
    <button type="button" className="project-tag" onClick={cancelExport}>Cancel export</button></>}
  </div>
- <div className={'list-toolbar'+(bulkState.visible?' bulk-toolbar':'')}>{bulkState.visible?<div className="bulk-actions" role="toolbar" aria-label="Bulk actions for checked messages"><span className="bulk-count" role="status" aria-live="polite">{bulkState.label}</span><button type="button" className="project-tag" disabled={bulkBusy} aria-label={`Mark ${marked.length} selected as read`} onClick={()=>void bulkMail(marked,'read')}><MailOpen size={14}/> Mark read</button><button type="button" className="project-tag" disabled={bulkBusy} aria-label={`Mark ${marked.length} selected as unread`} onClick={()=>void bulkMail(marked,'unread')}><Mail size={14}/> Mark unread</button><button type="button" className="project-tag" disabled={bulkBusy} title={bulkState.deleteTitle} aria-label={`${bulkState.deleteTitle} (${marked.length})`} onClick={()=>{if(bulkState.deleteMode==='forever'){if(!window.confirm(bulkForeverConfirmText(marked.length)))return;void bulkMail(marked,'forever');}else void bulkMail(marked,'trash');}}><Trash2 size={14}/> {bulkState.deleteLabel}</button><button title="Archive selected" aria-label="Archive selected" className="icon" disabled={bulkBusy} onClick={()=>move(marked,'Archive')}><Archive size={16}/></button>{nav==='Spam'&&<button title="Not spam: move selected to Inbox" className="project-tag not-spam" onClick={()=>void move(marked,'Inbox',{notSpam:true})}><ShieldCheck size={14}/> Not spam</button>}<button type="button" className="project-tag" disabled={bulkBusy} onClick={()=>setMarked([])}>Clear</button></div>:<><div className="tabs">{['All mail','Unread'].map(f=><button key={f} className={filter===f?'on':''} onClick={()=>{setFilter(f);setLimit(60)}} disabled={!!query}>{f}{f==='Unread'&&nav==='Inbox'&&<span>{unreadIncoming}</span>}</button>)}</div><button className={'icon '+(!['All mail','Unread'].includes(filter)?'accent':'')} title="Filter messages" onClick={()=>setMenu(menu==='filters'?'':'filters')}><SlidersHorizontal size={17}/></button></>}
+ <div className={'list-toolbar'+(bulkState.visible?' bulk-toolbar':'')}>{bulkState.visible?<div className="bulk-actions" role="toolbar" aria-label="Bulk actions for checked messages"><span className="bulk-count" role="status" aria-live="polite">{bulkState.label}</span><button type="button" className="project-tag" disabled={bulkBusy} aria-label={`Mark ${marked.length} selected as read`} onClick={()=>void bulkMail(marked,'read')}><MailOpen size={14}/> Mark read</button><button type="button" className="project-tag" disabled={bulkBusy} aria-label={`Mark ${marked.length} selected as unread`} onClick={()=>void bulkMail(marked,'unread')}><Mail size={14}/> Mark unread</button><button type="button" className="project-tag" disabled={bulkBusy} title={bulkState.deleteTitle} aria-label={`${bulkState.deleteTitle} (${marked.length})`} onClick={()=>{if(bulkState.deleteMode==='forever'){if(!window.confirm(bulkForeverConfirmText(marked.length)))return;void bulkMail(marked,'forever');}else void bulkMail(marked,'trash');}}><Trash2 size={14}/> {bulkState.deleteLabel}</button><button title="Archive selected" aria-label="Archive selected" className="icon" disabled={bulkBusy} onClick={()=>move(marked,'Archive')}><Archive size={16}/></button>{spamMarked.length>0&&<button type="button" title="Not spam: move selected to Inbox" className="project-tag not-spam" disabled={bulkBusy} onClick={()=>void markNotSpam(spamMarked)}><ShieldCheck size={14}/> Not spam</button>}<button type="button" className="project-tag" disabled={bulkBusy} onClick={()=>setMarked([])}>Clear</button></div>:<><div className="tabs">{['All mail','Unread'].map(f=><button key={f} className={filter===f?'on':''} onClick={()=>{setFilter(f);setLimit(60)}} disabled={!!query}>{f}{f==='Unread'&&nav==='Inbox'&&<span>{unreadIncoming}</span>}</button>)}</div><button className={'icon '+(!['All mail','Unread'].includes(filter)?'accent':'')} title="Filter messages" onClick={()=>setMenu(menu==='filters'?'':'filters')}><SlidersHorizontal size={17}/></button></>}
  {menu==='filters'&&<div className="popover filters">{['All mail','Unread','Starred','Attachments','Incoming','Urgent'].map(f=><button key={f} onClick={()=>{setFilter(f);setMenu('')}}>{f}{filter===f&&<Check size={14}/>}</button>)}</div>}</div>
  <div className="rows">
  {profile?.actor&&<div className="switch-banner" role="status">Viewing <b>{profile.name}</b> ({account}) as {profile.actor.name}. Actions here run as this mailbox. <button type="button" className="project-tag" onClick={()=>switchMailbox('')}>Back to my mailbox</button></div>}
@@ -1392,6 +1402,8 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   <button type="button" className="icon" title={m.unread?'Mark as read':'Mark as unread'}
    aria-label={(m.unread?'Mark as read: ':'Mark as unread: ')+m.subject}
    onClick={()=>void change([m.id],{unread:!m.unread})}>{m.unread?<MailOpen size={16}/>:<Mail size={16}/>}</button>
+  {m.folder==='Spam'&&<button type="button" className="icon" title="Not spam: move to Inbox"
+   aria-label={'Not spam: '+m.subject} onClick={()=>void move([m.id],'Inbox',{notSpam:true})}><ShieldCheck size={16}/></button>}
   {m.folder==='Trash'?<button type="button" className="icon" title="Delete forever"
    aria-label={'Delete forever: '+m.subject} onClick={()=>setDeleteTarget(m)}><Trash2 size={16}/></button>:
    <button type="button" className="icon" title="Move to Trash"

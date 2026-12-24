@@ -48,19 +48,21 @@ export function aiLabelStore({storeFactory=()=>getStore({name:'ai-labels',consis
  };
 }
 
-function envPasswords(env) {
+export function mailboxPasswords(env) {
+ let passwords = new Map();
  try {
   const mapping = JSON.parse(env.GHL_IONOS_MAILBOX_PASSWORDS||'{}');
-  return new Map(Object.entries(mapping||{}).filter(([,value])=>typeof value==='string'&&value).map(([email,value])=>[email.trim().toLowerCase(),value]));
- } catch { return new Map(); }
+  passwords = new Map(Object.entries(mapping||{}).filter(([,value])=>typeof value==='string'&&value).map(([email,value])=>[email.trim().toLowerCase(),value]));
+ } catch {}
+ const mcp = env.MCP_IONOS_EMAIL?.trim().toLowerCase();
+ if (mcp && env.MCP_IONOS_PASSWORD) passwords.set(mcp,env.MCP_IONOS_PASSWORD);
+ return passwords;
 }
 
 export async function runScheduledSort(env,{directory,admin,labels=aiLabelStore(),notes=noteStore(),makeMailbox=createIonosMailbox,fetcher=fetch,trigger='schedule',
  mailboxMs=240_000,jobBudget=600_000,hardStop=870_000,now=Date.now}={}) {
  const started = new Date();
- const passwords = envPasswords(env);
- const mcp = env.MCP_IONOS_EMAIL?.trim().toLowerCase();
- if (mcp && env.MCP_IONOS_PASSWORD) passwords.set(mcp,env.MCP_IONOS_PASSWORD);
+ const passwords = mailboxPasswords(env);
  const active = (await directory.list()).filter(user=>user.status==='active');
  const users = unreachedFirst(active,(await labels.lastRun?.().catch(()=>null))?.results);
  // Shared settings are optional: without them the mailboxes still get sorted.

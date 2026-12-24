@@ -26,6 +26,7 @@ const standardFolders = new Map([
 const folderAliases = new Map([
  ['inbox','Inbox'], ['sent','Sent'], ['sent items','Sent'], ['archive','Archive'],
  ['trash','Trash'], ['deleted items','Trash'], ['spam','Spam'], ['junk','Spam'],
+ ['inbox.spam','Spam'], ['inbox/spam','Spam'], ['inbox.junk','Spam'], ['inbox/junk','Spam'], ['junk e-mail','Spam'], ['junk email','Spam'], ['spamverdacht','Spam'],
 ]);
 const retainedTrash = 'A2Z Trash';
 const isRetainedTrash = entry => entry.path.toLowerCase() === retainedTrash.toLowerCase();

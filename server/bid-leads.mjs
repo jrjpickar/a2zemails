@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {getStore} from '@netlify/blobs';
 import {aiConfig,aiEnabled,runAiChain} from './ask-ai.mjs';
 import {bidLeadPrompt} from './bid-lead-prompt.mjs';
+import {hermesQueue,hermesToken} from './hermes-bids.mjs';
 import {contactsConfig} from './ghl-contacts.mjs';
 import {currentMessageText} from '../src/model.mjs';
 
@@ -21,7 +22,7 @@ const inviteProperties={
  size_sf:nullable('number'),
  public_work_flags:{type:'array',items:{type:'string',enum:flags}},
 };
-const inviteSchema={
+export const inviteSchema={
  type:'object',additionalProperties:false,required:['invites'],
  properties:{invites:{type:'array',items:{
   type:'object',additionalProperties:false,required:Object.keys(inviteProperties),properties:inviteProperties,
@@ -38,12 +39,13 @@ const keyFor=email=>createHash('sha256').update(email.toLowerCase()).digest('hex
 const normalize=value=>String(value||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 const csv=(value,defaults)=>value?value.split(',').map(item=>item.trim().toLowerCase()).filter(Boolean):defaults;
 
-export function bidLeadConfig(env) {
+export function bidLeadConfig(env,{queueFactory=hermesQueue}={}) {
  const contacts=contactsConfig(env);
  const desk=contacts&&{...contacts,projectNameId:env.GHL_PROJECT_NAME_FIELD_ID?.trim()};
  const ai=aiConfig(env);
  return {
-  desk,ai,geoKey:env.BID_GEOCODING_API_KEY?.trim(),
+  // With HERMES_WORKER_TOKEN set, only Hermes reads bid mail. No cloud model is called, not even as a backup.
+  desk,ai,hermes:hermesToken(env)?queueFactory():null,geoKey:env.BID_GEOCODING_API_KEY?.trim(),
   terms:csv(env.BID_LEAD_TERMS,defaultTerms),domains:csv(env.BID_LEAD_DOMAINS,defaultDomains),
   scope:env.DEDUPE_SCOPE==='per_user'?'per_user':'global',
  };
@@ -252,7 +254,7 @@ export const dayInCalifornia=date=>{
 };
 
 export async function dryRunBidLeads({email,mailbox,config,store=bidReportStore(),fetcher=fetch,now=new Date(),budgetMs=11*60000,fresh=false}) {
- if (!config.desk||!aiEnabled(config.ai)) throw new Error('bid_lead_credentials_missing');
+ if (!config.desk||!config.hermes&&!aiEnabled(config.ai)) throw new Error('bid_lead_credentials_missing');
  const key=keyFor(email)+'/report';
  const loaded=await store.getWithMetadata(key,{type:'json'});
  const existing=loaded?.data;
@@ -375,6 +377,20 @@ export async function dryRunBidLeads({email,mailbox,config,store=bidReportStore(
  // Reserve the report before the first provider request. A conflicting writer
  // cannot overwrite a checkpoint, even when two background calls overlap.
  await checkpoint();
+ async function askHermes(input) {
+  const result=await config.hermes.extract(input);
+  return result.invites?{provider:'Hermes',answer:result.invites}:result;
+ }
+ async function askCloud(input) {
+  const aiStarted=performance.now();
+  const result=await runAiChain(config.ai,[{role:'user',content:JSON.stringify(input)}],{
+   prompt:bidLeadPrompt,temp:0,json:true,schema:inviteSchema,validate:validateInvites,fetcher,bidScan:true,cooldowns,
+  });
+  console.info('[Bid extraction]',JSON.stringify({provider:result.provider||null,
+   model:result.model||null,fallbackReason:result.fallbackReason||result.reason||null,latencyMs:Math.round(performance.now()-aiStarted)}));
+  if (!result.provider) throw new Error(result.stop?'bid_lead_provider_configuration':'bid_lead_provider_unavailable');
+  return result;
+ }
  async function review(message) {
   const emailBody=await mailbox.body(message.id,{includeHtml:false,includeImages:false});
   if (!emailBody) return {candidate:fast,entries:[{uid:message.uid,subject:message.subject.slice(0,300),
@@ -384,15 +400,15 @@ export async function dryRunBidLeads({email,mailbox,config,store=bidReportStore(
   const record={candidate:fast||isCandidate(message,body,config),entries:[]};
   if (record.candidate) {
    const source=[message.subject,message.from,body.slice(0,30000)].join('\n');
-   const aiStarted=performance.now();
-   const result=await runAiChain(config.ai,[{role:'user',content:JSON.stringify({receivedDate:dayInCalifornia(new Date(message.date)),email:source})}],{
-    prompt:bidLeadPrompt,temp:0,json:true,schema:inviteSchema,validate:validateInvites,fetcher,bidScan:true,cooldowns,
-   });
-   console.info('[Bid extraction]',JSON.stringify({provider:result.provider||null,
-    model:result.model||null,fallbackReason:result.fallbackReason||result.reason||null,latencyMs:Math.round(performance.now()-aiStarted)}));
-   if (!result.provider) throw new Error(result.stop?'bid_lead_provider_configuration':'bid_lead_provider_unavailable');
-   record.provider=result.provider;
    const entry={uid:message.uid,sourceMessageId:message.id,sender:(message.from||'').slice(0,320),subject:message.subject.slice(0,300)};
+   const receivedDate=dayInCalifornia(new Date(message.date));
+   const result=config.hermes?await askHermes({receivedDate,email:source}):await askCloud({receivedDate,email:source});
+   if (result.pending||result.failed) {
+    record.retryable=result.pending===true;
+    record.entries.push({...entry,status:'needs_review',reason:result.pending?'waiting_for_hermes':'ai_review_unavailable'});
+    return record;
+   }
+   record.provider=result.provider;
    if (!result.answer.length) record.entries.push({...entry,status:'skipped',reason:'no_bid_invite'});
    for (const raw of result.answer) {
     const lead=verifyEvidence(raw,source,message.date);

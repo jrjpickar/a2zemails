@@ -82,6 +82,7 @@ export async function inspectBidEmail({email,id,mailbox,env,store=bidReportStore
   email,mailbox:{recentInbox:async()=>[metadata],body:(...args)=>mailbox.body(...args)},
   config:bidLeadConfig(env),store:probe,fetcher,
  });
+ if (summary.retryable&&summary.review.some(item=>item.reason==='waiting_for_hermes')) return {status:200,waiting:true,counts:summary.counts,reasons:summary.reasons};
  await store.setJSON(singleKey(email,id),{leads:summary.leads,counts:summary.counts,reasons:summary.reasons});
  return {status:200,counts:summary.counts,reasons:summary.reasons};
 }

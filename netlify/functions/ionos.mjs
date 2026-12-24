@@ -464,7 +464,8 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     const rows=entries;
     const page=Number(url.searchParams.get('page')||0);
     if (!Number.isSafeInteger(page)||page<0||page>10000) return reply({error:'Invalid lead page.'},400);
-    return reply({complete:entries!==null,bookingEnabled:Boolean(bidImportSettings(env)),total:rows?.length||0,
+    const report=source?null:await readBidReport(login.email).catch(()=>null);
+    return reply({complete:entries!==null,bookingEnabled:Boolean(bidImportSettings(env)),total:rows?.length||0,scannedAt:report?.asOf||null,waiting:report?.retryable||0,
      leads:(rows||[]).slice(page*25,(page+1)*25).map(bidPreview)});
    }
    if (action==='bid-qualified-csv' && request.method==='GET') {

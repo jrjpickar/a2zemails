@@ -3,9 +3,9 @@ import {Download} from 'lucide-react';
 import {hostedEndpoint,hostedRequest,mailboxHeaders} from './hosted';
 
 type Lead={id:string;project:string;address:string;company:string;date:string;contact:string;email:string;phone:string;multipleGcs:boolean};
-type Data={complete:boolean;bookingEnabled:boolean;total:number;leads:Lead[]};
+type Data={complete:boolean;bookingEnabled:boolean;total:number;scannedAt?:string|null;waiting?:number;leads:Lead[]};
 
-export function QualifiedBids({token,message,reportVersion=0}:{token:string;message?:string;reportVersion?:number}) {
+export function QualifiedBids({token,message}:{token:string;message?:string}) {
  const [open,setOpen]=useState(!message);
  const [page,setPage]=useState(0);
  const [data,setData]=useState<Data>();
@@ -25,7 +25,7 @@ export function QualifiedBids({token,message,reportVersion=0}:{token:string;mess
    if (!controller.signal.aborted) setError(error.message);
   });
   return ()=>controller.abort();
- },[token,open,message,page,reportVersion,revision]);
+ },[token,open,message,page,revision]);
 
  async function exportCsv() {
   setPending(true);setError('');
@@ -51,7 +51,7 @@ export function QualifiedBids({token,message,reportVersion=0}:{token:string;mess
   setPending(true);setError('');setInspection('');
   try {
    const result=await hostedRequest('bid-inspect',{id:message},token);
-   setInspection(result.counts.qualified?'Qualified lead found.':result.counts.needsReview?
+   setInspection(result.waiting?'Hermes is reading this email. Check again in a few minutes.':result.counts.qualified?'Qualified lead found.':result.counts.needsReview?
     'The lead needs review before it can be imported.':
     (Object.keys(result.reasons).map(reason=>reason.replaceAll('_',' ')).join(', ')||'This email did not match the bid filters.'));
    setRevision(value=>value+1);
@@ -77,7 +77,8 @@ export function QualifiedBids({token,message,reportVersion=0}:{token:string;mess
    {!data&&!error&&<p role="status">Loading qualified leads…</p>}
    {message&&<button type="button" className="project-tag bid-action" disabled={pending} onClick={()=>void inspect()}>{pending?'Working…':'Qualify this email'}</button>}
    {inspection&&<p role="status">{inspection}</p>}
-   {data&&!data.complete&&!message&&<p>Complete a bid scan from Command Center first.</p>}
+   {data&&!data.complete&&!message&&<p>No finished bid scan for this mailbox yet. Scans run on their own.</p>}
+   {data?.scannedAt&&!message&&<p>Last scan <time dateTime={data.scannedAt}>{new Date(data.scannedAt).toLocaleString([],{dateStyle:'medium',timeStyle:'short'})}</time>{!!data.waiting&&<> · {data.waiting} {data.waiting===1?'email is':'emails are'} still being read</>}</p>}
    {data?.complete&&data.total===0&&<p>{message?'No qualified lead from this email is in the completed scan.':'No qualified leads in the completed scan.'}</p>}
    {data?.leads.map(lead=><div key={lead.id} className="qualified-bid-row">
     <div><strong>{lead.project}</strong><small>{lead.company} · {lead.address} · Due {lead.date}</small></div>

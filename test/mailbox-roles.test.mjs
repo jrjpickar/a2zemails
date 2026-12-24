@@ -167,6 +167,23 @@ test('moving mail out of Spam tags it NotJunk for the server filter', async () =
 });
 
 
+test('a spam folder without the Junk marker still counts as Spam', async () => {
+ const calls=[];
+ class FakeImap {
+  constructor(){this.capabilities=new Set();}
+  on(){} async connect(){} close(){}
+  async list(){return [{path:'INBOX',flags:new Set(['\\Inbox'])},{path:'INBOX.Spam',flags:new Set()}];}
+  async getMailboxLock(path){this.mailbox={uidValidity:5n,path};return {release(){}};}
+  async messageFlagsRemove(){throw new Error('no keywords');}
+  async messageFlagsAdd(){}
+  async messageMove(uid,path){calls.push('move:'+path);return true;}
+ }
+ const mailbox=createIonosMailbox(ionosConfig({A2Z_MODE:'live',A2Z_ENABLE_LIVE:'true',IONOS_EMAIL:crew,IONOS_PASSWORD:'fixture-only'}),{Imap:FakeImap,transport:()=>({})});
+ assert.deepEqual(await mailbox.update({id:'INBOX.Spam:5:9',action:'move',destination:'Inbox'}),{ok:true});
+ assert.deepEqual(await mailbox.update({id:'INBOX:5:9',action:'move',destination:'Spam'}),{ok:true});
+ assert.deepEqual(calls,['move:INBOX','move:INBOX.Spam']);
+});
+
 test('user promotion persists as admin while senior roles stay environment-only', async () => {
  const store=memoryStore();
  const directory=teamDirectory(env,{storeFactory:()=>store,ttl:0});

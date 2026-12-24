@@ -3,6 +3,10 @@ import {createHash,randomUUID} from 'node:crypto';
 import {dayOf} from './service.mjs';
 import {llmStatus,providerUsage} from './llm.mjs';
 import {removeIndexedAfterUpdate} from '../archive-index.mjs';
+import {readBidReport,readBidScanActivity} from '../bid-leads.mjs';
+import {bidPreview,qualifiedBids} from '../bid-import.mjs';
+import {hermesQueue,hermesToken} from '../hermes-bids.mjs';
+import {requestBidScan} from '../bid-scan-all.mjs';
 import {campaignDatabase,classifyReply,listReplies,replyClasses} from '../campaigns/store.mjs';
 
 // Allowlisted tool registry. Ask AI and the MCP server call the same entries.
@@ -50,6 +54,16 @@ export function validate(spec,value,path='arguments') {
   return value.map((item,index)=>validate(spec.items,item,path+'['+index+']'));
  }
  throw new TypeError('Unsupported schema.');
+}
+
+// Bid scan results for this mailbox. Hermes status is left out, not guessed, when it is not set up or cannot be read.
+export async function bidScanStatus(ctx,{report=readBidReport,activity=readBidScanActivity,queue=hermesQueue}={}) {
+ const [scan,latest] = await Promise.all([report(ctx.email),activity(ctx.email)]);
+ const hermes = hermesToken(ctx.env) ? await queue().status().catch(()=>null) : null;
+ return {scanned:Boolean(scan),lastScan:scan?.asOf||null,complete:scan?scan.complete&&!scan.retryable:null,running:latest?.status==='running',
+  lastError:latest?.status==='failed'?latest.reason||'unknown':null,waitingForAi:scan?scan.retryable:null,
+  counts:scan?.counts||null,skippedReasons:scan?.reasons||null,needsReview:(scan?.review||[]).filter(item=>item.reason!=='waiting_for_hermes').slice(0,20).map(({subject,reason})=>({subject,reason})),
+  hermes:{configured:Boolean(hermesToken(ctx.env)),online:hermes?.online??null,lastSeen:hermes?.lastSeen??null,waiting:hermes?.waiting??null,model:hermes?.model??null}};
 }
 
 const reminderStore = () => getStore({name:'ai-reminders',consistency:'strong'});
@@ -192,6 +206,23 @@ export const tools = [
   async (ctx,args)=>({replies:await listReplies(campaignDatabase(ctx.env,ctx.campaignPool),{mailboxes:[ctx.email],classification:args.classification||null,limit:args.limit||50})}),campaignTool),
 
  // Write tools. Ask AI shows a preview first; MCP needs the write key and MCP_READ_ONLY=false.
+ {name:'bid_scan_status',kind:'read',ai:true,mcp:true,
+  description:'Bid scan of this mailbox: last scan, counts, why emails were skipped, what needs review, and whether the local Hermes AI is online.',
+  inputSchema:schema({}),run:ctx=>bidScanStatus(ctx)},
+ {name:'bid_scan_leads',kind:'read',ai:true,mcp:true,
+  description:'Qualified bid leads the scan found in this mailbox: project, address, GC, due date and contact. complete is false when no scan has finished.',
+  inputSchema:schema({limit:limit(50)}),
+  async run(ctx,args) {
+   const entries = await qualifiedBids(ctx.email);
+   return {complete:entries!==null,total:entries?.length??null,items:(entries||[]).map(bidPreview).sort((a,b)=>a.date.localeCompare(b.date)).slice(0,args.limit||25)};
+  }},
+ {name:'bid_scan_start',kind:'write',mcp:true,confirm:false,enabled:ctx=>Boolean(hermesToken(ctx.env||{})),requirement:'HERMES_WORKER_TOKEN',
+  description:'Start a new bid scan of the last 30 days for all mailboxes. Reads mail only. Results appear after Hermes has read the new emails.',
+  inputSchema:schema({}),
+  async run(ctx) {
+   if (!await requestBidScan(ctx.env,{fresh:true,fetcher:ctx.fetcher})) throw Object.assign(new Error('The bid scan could not start.'),{code:'unavailable'});
+   return {started:true};
+  }},
  {name:'email_create_draft',kind:'write',ai:true,mcp:true,confirm:false,
   description:'Save an email draft in A2Z Inbox Drafts. Never sends.',
   inputSchema:schema({to:string(2048),cc:string(2048),subject:string(500),body:string(10000),replyToId:id},['body']),
