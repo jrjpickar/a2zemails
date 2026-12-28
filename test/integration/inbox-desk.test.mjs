@@ -9,6 +9,7 @@ import {createHostedHandler} from '../../netlify/functions/ionos.mjs';
 import {createMailFeedHandler} from '../../netlify/functions/mail-feed.mjs';
 import {mailboxPreferences} from '../../server/mail-preferences.mjs';
 import {bookManualLead} from '../../server/bid-import.mjs';
+import {leadFileJobs} from '../../server/lead-file-jobs.mjs';
 import {leadFileLinks} from '../../server/lead-file-links.mjs';
 
 const deskDir=process.env.A2Z_DESK_DIR;
@@ -40,7 +41,7 @@ function blobStore() {
   async getMetadata(key) {return rows.get(key)||null;},
   async getWithMetadata(key) {return rows.get(key)||null;},
   async list({prefix=''}={}) {return {blobs:[...rows.keys()].filter(key=>key.startsWith(prefix)).map(key=>({key}))};},
-  async setJSON(key,data,{metadata,onlyIfNew}={}) {if (onlyIfNew&&rows.has(key)) return {modified:false};const etag=String(++version);rows.set(key,{data,metadata,etag});return {modified:true,etag};},
+  async setJSON(key,data,{metadata,onlyIfNew,onlyIfMatch}={}) {if ((onlyIfNew&&rows.has(key))||(onlyIfMatch&&rows.get(key)?.etag!==onlyIfMatch)) return {modified:false};const etag=String(++version);rows.set(key,{data,metadata,etag});return {modified:true,etag};},
   async delete(key) {rows.delete(key);},
  };
 }
@@ -78,18 +79,25 @@ async function setup(t,{opportunities=[],inboxEnv={}}={}) {
  };
  const client={async send(command) {
   const {Key,Body,ContentDisposition}=command.input;
-  if (command.constructor.name==='PutObjectCommand') {objects.set(Key,{Body,ContentDisposition});return {};}
+  if (command.constructor.name==='PutObjectCommand') {objects.set(Key,{Body:Buffer.from(Body),ContentDisposition});return {};}
   if (!objects.has(Key)) throw Object.assign(new Error('missing'),{name:'NotFound',$metadata:{httpStatusCode:404}});
   return {ContentDisposition:objects.get(Key).ContentDisposition,ContentLength:objects.get(Key).Body.length};
  }};
  class Imap {on(){} async connect(){} close(){}}
- const handler=createHostedHandler(settings,{Imap,preferencesFactory:preferences,fetcher:toDesk,
+ const jobStore=blobStore();
+ const deps={Imap,preferencesFactory:preferences,leadFileJobsFactory:(email,id)=>leadFileJobs(email,id,jobStore),
   uploadsFactory:()=>({clean:async()=>{}}),directoryFactory:()=>({access:async()=>({allowed:true,role:'user',name:'Sample Rep'}),credential:async()=>null}),
   adminFactory:()=>({record:async()=>{},keywords:async()=>[]}),labelsFactory:()=>({}),notesFactory:()=>({}),deliveriesFactory:()=>({}),
   bookLead:input=>bookManualLead({...input,store:bookings}),
   leadFilesFactory:()=>leadFileLinks(settings,{client,sign:async(_client,command)=>'https://storage.example/'+command.input.Key}),
   mailboxFactory:()=>({send:async mail=>{mails.push(mail);return {messageId:'<x>',accepted:[mail.to],rejected:[],sentSaved:true};},
-   attachment:async(_id,part)=>({name:part==='zip'?'Specs.zip':'Plans '+part+'.pdf',type:'application/octet-stream',content:Buffer.from('file '+part)})})});
+   streamAttachment:async(_id,part,_limit,consume)=>consume({name:part==='1'?'Specs.zip':'Plans '+part+'.pdf',content:[Buffer.from('file '+part)]})})};
+ const worker=createHostedHandler(settings,{...deps,leadFileWorker:true});
+ const handler=createHostedHandler(settings,{...deps,async fetcher(url,options){
+  if (new URL(url).origin!=='https://inbox.example') return toDesk(url,options);
+  assert.equal((await worker(new Request(url,options))).status,200);
+  return new Response(null,{status:202});
+ }});
  const call=async(action,body,token,method='POST')=>{
   const response=await handler(new Request('https://inbox.example/.netlify/functions/ionos?action='+action,{method,
    headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(method==='POST'?{body:JSON.stringify(body)}:{})}));
@@ -147,9 +155,11 @@ test('Create New Lead: options, ten shared file links and booking reach the Desk
  const options=await app.get('lead-options');
  assert.equal(options.status,200,JSON.stringify(options.data));assert.equal(options.data.self.email,rep);
  const urls=[];
- for (const part of ['zip',...Array.from({length:9},(_,index)=>String(index+2))]) {
+ for (const part of Array.from({length:10},(_,index)=>String(index+1))) {
   const made=await app.post('lead-file-create',{id:'INBOX:1:2',part});
-  assert.equal(made.status,200,JSON.stringify(made.data));urls.push(made.data.url);
+  assert.equal(made.status,202,JSON.stringify(made.data));
+  const linked=await app.post('lead-file-status',{id:made.data.id});
+  assert.equal(linked.status,200,JSON.stringify(linked.data));urls.push(linked.data.url);
  }
  const shared=urls[0]+urls.slice(1).map(url=>','+url.split('id=')[1]).join('');
  const page=await app.handler(new Request(shared));

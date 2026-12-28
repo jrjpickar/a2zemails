@@ -12,6 +12,8 @@ import {NewLeadDialog,type LeadFields} from './new-lead-form';
 import {useItbMailboxes,ItbMailboxLabel} from './itb-mailboxes';
 import {RichMail,type MailBody} from './rich-mail';
 import {uploadLargeFile,LARGE_UPLOAD_LIMIT,type LargeFile} from './large-upload';
+import {DeskOpportunities,type Opportunity} from './desk-opportunities';
+import {createLeadDownload} from './lead-file-download';
 import {AttachmentPreview,type AttachmentSource,type MailAttachment,type ForwardedAttachment} from './attachment-preview';
 import {useComposePosition} from './compose-position';
 import {MAX_BULK_SELECTION,bulkForeverConfirmText,bulkResultMessage,bulkToolbarState,clipBulkSelection,runBulk} from './bulk-actions';
@@ -130,6 +132,14 @@ type Profile={name:string;admin:boolean;role?:MailboxRole;actor?:{email:string;n
 const roleText=(profile:Profile|null)=>profile?.role==='senior'||profile?.admin?'Senior admin':profile?.role==='admin'?'Admin':'A2Z Construction';
 type OlderCursor={path:string;generation:string;before:number};
 const avatarColors=['sand','lavender','sage','peach','sky'];
+const sampleUser={email:'estimator@example.com',name:'Sandbox Estimator'};
+const sampleLeadOptions=async()=>({users:[sampleUser],self:sampleUser});
+const sampleDuplicates=async()=>({matches:[],checked:1});
+const sampleOpportunity:Opportunity={
+ id:'sandbox-harbor',source:'opportunity',reason:'same_project_name',name:'Harbor Point Redevelopment',
+ company:'Summit Builders',pipelineStage:'Estimating',value:185000,dueDate:'2026-11-30',
+};
+
 function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveToken?:string;onSignOut?:(error?:unknown)=>Promise<void>;largeUploads?:boolean;contactLookup?:boolean}){
  const [knownContacts,setKnownContacts]=useState<Contact[]>([]);
  const [mailFeatures,setMailFeatures]=useState({askAi:false,temperatureFolders:false,temperatureUnavailable:false});
@@ -1218,6 +1228,15 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
  }document.addEventListener('keydown',key);return()=>document.removeEventListener('keydown',key)});
  const tag=(m:Message)=><span className={'tag '+tones[m.category]}>{tags[m.category]}</span>;
  const project=projects.find(p=>p.id===currentRow?.project);
+ const deskLookup=React.useCallback((query:import('./new-lead-form').DuplicateQuery,signal:AbortSignal)=>
+  hostedRequest('lead-duplicates',query,liveToken,signal),[liveToken]);
+ const deskBody=currentRow?bodies[currentRow.id]:undefined;
+ const deskText=deskBody&&'body' in deskBody?deskBody.body:currentRow?.body;
+ const deskFields=currentRow&&hosted&&/:\d+:\d+$/.test(currentRow.id)
+  ?deskLeadFields(currentRow,deskText,project?.name):undefined;
+ const deskQuery=deskFields&&(project||deskFields.address||/^(Bid Invitations|Estimating|RFIs & Change Orders)$/.test(currentRow?.category||''))
+  ?{address:deskFields.address||'',companyName:deskFields.companyName||'',projectName:deskFields.projectName||''}:undefined;
+
  function renderDraftFile(key:string,name:string,open:()=>void,remove:()=>void) {
   return <span className="draft-attachment" key={key}>
    <button type="button" onClick={open} aria-label={'Preview '+name}><FileText size={15}/><span>{name}</span></button>
@@ -1243,7 +1262,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   const file=copy?.attachments?.find(item=>item.name===name);
   if (!copy||!file) {setToast('IONOS has not saved the Sent copy yet. Try again in a minute.');return;}
   setSelected(copy.id);
-  setLivePreview({kind:'mail',id:copy.id,part:file.part,name:file.name,hosted});
+  setLivePreview({kind:'mail',id:copy.id,part:file.part,name:file.name,size:file.size,hosted});
  }
  function renderAttachments(messages:Message[],inReply=false) {
   const cards=messages.flatMap(row=>{
@@ -1251,7 +1270,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
    const message=result&&'body' in result&&result.attachments?{...row,attachments:result.attachments}:row;
    return liveToken
    ? (message.attachments?.length
-    ? message.attachments.map(file=>({key:message.id+':'+file.part,name:file.name,message,open:()=>setLivePreview({kind:'mail',id:message.id,part:file.part,name:file.name,hosted})}))
+    ? message.attachments.map(file=>({key:message.id+':'+file.part,name:file.name,message,open:()=>setLivePreview({kind:'mail',id:message.id,part:file.part,name:file.name,size:file.size,hosted})}))
     : message.files.map((name,index)=>({key:message.id+':file:'+index,name,message,open:()=>void openSentAttachment(message,name)})))
    : message.files.map((name,index)=>({key:message.id+':'+index,name,message,open:()=>setPreview(name)}));
   });
@@ -1288,14 +1307,16 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   const content = bodies[leadFor.id];
   const body = content && 'body' in content ? content.body : leadFor.body;
   const project = projects.find(row => row.id === leadFor.project)?.name;
-  const files = (content && 'body' in content && content.attachments) || state.mail.find(row=>row.id===leadFor.id)?.attachments || leadFor.attachments;
+  const files = !liveToken?leadFor.files.map((name,index)=>({name,part:String(index+1)})):
+   (content && 'body' in content && content.attachments) || state.mail.find(row=>row.id===leadFor.id)?.attachments || leadFor.attachments;
   return <NewLeadDialog key={leadFor.id} initial={deskLeadFields(leadFor, body, project) as LeadFields}
-   signedInUser={{email:profile?.actor?.email||account,name:profile?.actor?.name||profile?.name||userName}} loadOptions={loadLeadOptions}
-   files={files} createFileLink={hosted&&largeUploads?async file=>(await liveRequest('lead-file-create',{id:leadFor.id,part:file.part})).url:undefined}
+   signedInUser={liveToken?{email:profile?.actor?.email||account,name:profile?.actor?.name||profile?.name||userName}:sampleUser} loadOptions={liveToken?loadLeadOptions:sampleLeadOptions}
+   files={files} createFileLink={hosted&&largeUploads?(file,signal)=>createLeadDownload(liveRequest,leadFor.id,file.part,signal):
+    !liveToken?async()=>new URL('/samples/demo.pdf',location.href).href:undefined}
    onClose={()=>setLeadFor(undefined)}
-   onSubmit={async lead=>{await liveRequest('lead-create',lead);}}
+   onSubmit={async lead=>{if(liveToken) await liveRequest('lead-create',lead);else setToast('Sample lead submitted in sandbox.');}}
    lookupContacts={contactLookup?lookupLeadContacts:undefined}
-   findDuplicates={(query,signal)=>liveRequest('lead-duplicates',query,signal)}/>;
+   findDuplicates={liveToken?(query,signal)=>liveRequest('lead-duplicates',query,signal):sampleDuplicates}/>;
  }
  function replyButtons(message:Message) {
   return ([[Reply,'Reply'],[ReplyAll,'Reply all'],[Forward,'Forward']] as const).map(([Icon,label])=>
@@ -1429,6 +1450,8 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
  <section className="reader">{currentRow?<><div className="reader-tools"><button className="icon back" title="Back to messages" onClick={()=>setMobileRead(false)}><ChevronLeft size={19}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Archive" onClick={()=>move([currentRow.id],'Archive')}><Archive size={18}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title={currentRow.folder==='Trash'?'Delete forever':'Move to Trash'} onClick={()=>currentRow.folder==='Trash'?setDeleteTarget(currentRow):void move([currentRow.id],'Trash')}><Trash2 size={18}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title={currentRow.unread?'Mark read':'Mark unread'} onClick={()=>change([currentRow.id],{unread:!currentRow.unread})}>{currentRow.unread?<MailOpen size={18}/>:<Mail size={18}/>}</button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Move message" onClick={()=>setMenu(menu==='move'?'':'move')}><MoreHorizontal size={20}/></button>{currentRow.folder==='Spam'&&<button className="project-tag not-spam" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Not spam: move to Inbox" onClick={()=>void move([currentRow.id],'Inbox',{notSpam:true})}><ShieldCheck size={14}/> Not spam</button>}{currentRow.folder!=='Inbox'&&currentRow.folder!=='Sent'&&currentRow.folder!=='Spam'&&<button className="icon" title="Restore message" onClick={()=>move([currentRow.id],currentRow.previousFolder==='Sent'?'Sent':'Inbox')}><RotateCcw size={17}/></button>}{menu==='move'&&<div className="popover move">{['Inbox','Sent','Archive','Trash','Spam'].filter(f=>f!==currentRow.folder).map(f=><button key={f} onClick={()=>move([currentRow.id],f)}>Move to {f}</button>)}</div>}<span className="tool-space"/><span className="position">{list.findIndex(m=>m.id===currentRow.id)+1} of {list.length}</span><button className="icon next" title="Previous message" disabled={list[0]===currentRow} onClick={()=>{const p=list[list.indexOf(currentRow)-1];if(p)open(p)}}><ChevronLeft size={18}/></button><button className="icon next next-right" title="Next message" disabled={list.at(-1)===currentRow} onClick={()=>{const p=list[list.indexOf(currentRow)+1];if(p)open(p)}}><ChevronLeft size={18}/></button></div>
  <div className="reader-scroll"><div className="reader-content"><div className="subject-line"><h2>{currentRow.subject}</h2>{currentRow.category==='Bid Invitations'&&<ItbMailboxLabel mailboxes={itbMailboxes[currentRow.id]||[]}/>}<button className={'star '+(currentRow.star?'starred':'')} disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Toggle message star" onClick={()=>change([currentRow.id],{star:!currentRow.star})}><Star size={20}/></button></div><div className="reader-tags">{newLeadLink(currentRow)}{tag(currentRow)}{(()=>{const reply=campaignReply(currentRow);return reply&&<><span className="tag gold" title={'Reply to a campaign from '+reply.mailbox}>Campaign: {reply.campaign}</span><select className="campaign-reply-select" aria-label="Campaign reply type" value={reply.classification} onChange={event=>void classifyReply(reply,event.target.value,currentRow)}>{replyTypes.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></>;})()}{currentRow.folder==='Sent'&&liveToken&&<span className={'tag delivery '+(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(currentRow.delivery)}>{(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[0]}{currentRow.delivery?.recipients.some(item=>item.action==='failed')&&': '+currentRow.delivery.recipients.filter(item=>item.action==='failed').map(item=>item.address||'see bounce in Inbox').join(', ')}</span>}{project&&<button className="project-tag" onClick={()=>{go('Active Projects');setProjectFilter(project.id)}}><FolderKanban size={13}/>{project.name}</button>}</div>
  <div className="sender"><span className="avatar sand">{initials(currentRow.name)}</span><div><b>{currentRow.name}</b><span className="from"> &lt;{currentRow.from}&gt;</span><small>To: {currentRow.to}{currentRow.cc&&' · Cc: '+currentRow.cc}{currentRow.folder==='Sent'&&currentRow.bcc&&' · Bcc: '+currentRow.bcc}</small></div><MessageTimestamp value={currentRow.date}/></div>
+   <DeskOpportunities key={JSON.stringify([account,currentRow.id,deskQuery])} query={deskQuery} lookup={deskLookup}
+    sample={!liveToken&&currentRow.project==='P-241'?[sampleOpportunity]:undefined}/>
    {renderAttachments([currentRow,...newest.slice().reverse()])}
  {currentRow.due&&<div className="deadline"><div className="deadline-icon"><Clock3 size={19}/></div><div><b>Bid submission deadline</b><span>{day(currentRow.due+'T12:00:00')}</span></div><span className="tag gold">Open bid</span></div>}
  {renderBody(currentRow)}
@@ -1526,7 +1549,9 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
    </div>
   </section>
  </div>}
- {livePreview&&<AttachmentPreview source={livePreview} request={liveRequest} close={()=>setLivePreview(null)}/>}
+ {livePreview&&<AttachmentPreview source={livePreview} request={liveRequest} close={()=>setLivePreview(null)}
+  createLink={hosted&&largeUploads&&livePreview.kind==='mail'&&/\.(pdf|zip)$/i.test(livePreview.name)?
+   signal=>createLeadDownload(liveRequest,livePreview.id,livePreview.part,signal):undefined}/> }
  {preview&&<div className="modal-back centered" onClick={()=>setPreview(null)}><section className="attachment-preview" role="dialog" aria-label="Attachment preview" onClick={e=>e.stopPropagation()}><header><b>{preview}</b><button className="icon" title="Close preview" onClick={()=>setPreview(null)}><X size={19}/></button></header><div className="preview-sheet"><div className="eyebrow">A2Z CONSTRUCTION SERVICES / DEMO DOCUMENT</div><FileText size={42}/><h2>{preview.replace(/\.pdf$/i,'')}</h2><p>This is a simulated attachment for the sandbox.</p></div><footer><a href="/samples/demo.pdf" download={preview}><Download size={16}/> Download sample PDF</a></footer></section></div>}
  {sendReceipt&&<section className={'send-receipt'+(sendReceipt.rejected.length?' warn':'')} role="status" aria-live="polite">
   <header><span className="send-receipt-icon">{sendReceipt.rejected.length?<X size={16}/>:<Check size={16}/>}</span>

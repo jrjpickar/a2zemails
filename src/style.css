@@ -231,3 +231,15 @@
 .bulk-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;width:100%}
 .bulk-actions .bulk-count{font-weight:700;margin-right:4px;white-space:nowrap}
 .bulk-actions .project-tag{min-height:30px;padding:4px 8px}
+
+.desk-lookup-status { margin: .65rem 0; font-size: .8rem; opacity: .75; }
+.desk-opportunities { border: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 22%, transparent); border-radius: 12px; margin: 1rem 0; padding: .9rem 1rem; }
+.desk-opportunities header, .desk-opportunities header span { display: flex; align-items: center; gap: .5rem; }
+.desk-opportunities header { justify-content: space-between; font-weight: 700; font-size: .9rem; }
+.desk-opportunities header small, .desk-opportunities h3 small, .desk-opportunities dt { font-size: .74rem; font-weight: 500; opacity: .76; }
+.desk-opportunities article + article { border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); margin-top: .8rem; }
+.desk-opportunities h3 { margin: .65rem 0 .6rem; font-size: 1rem; }
+.desk-opportunities h3 small { display: block; margin-top: .15rem; }
+.desk-opportunities dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(125px,1fr)); gap: .65rem 1rem; margin: 0; }
+.desk-opportunities dt { margin-bottom: .18rem; }
+.desk-opportunities dd { font-size: .94rem; font-weight: 650; margin: 0; }

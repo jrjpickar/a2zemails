@@ -58,7 +58,7 @@ type Check={state:'idle'|'checking'|'done'|'error';matches:DeskMatch[];checked:n
 // Create New Lead: the email pre-fills what it can; the user fixes the rest and submits once.
 // Non-modal and draggable so the email behind it stays readable and copyable.
 export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupContacts,signedInUser,loadOptions,files=[],createFileLink}:{initial:LeadFields;lookupContacts?:Lookup;
- files?:LeadFile[];createFileLink?:(file:LeadFile)=>Promise<string>;
+ files?:LeadFile[];createFileLink?:(file:LeadFile,signal:AbortSignal)=>Promise<string>;
  signedInUser:LeadUser;loadOptions:(signal:AbortSignal)=>Promise<{users:LeadUser[];self:LeadUser}>;
  onSubmit:(lead:LeadSubmission)=>Promise<void>;onClose:()=>void;
  findDuplicates:(query:DuplicateQuery,signal:AbortSignal)=>Promise<{matches?:DeskMatch[];checked?:number;partial?:boolean}>}) {
@@ -82,6 +82,8 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
  const [confirmNew,setConfirmNew]=useState(false);
  const [deskBlocked,setDeskBlocked]=useState(false);
  const [linkTo,setLinkTo]=useState<DeskMatch|null>(null);
+ const fileCopy=useRef<AbortController|null>(null);
+ useEffect(()=>()=>fileCopy.current?.abort(),[]);
  const [fileLinks,setFileLinks]=useState<Record<string,{state:'working'|'done'|'error';url?:string;text?:string}>>({});
  const headings=useId();
  const valuesRef=useRef(values);
@@ -155,17 +157,21 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
  }
 
  async function makeFileLink(file:LeadFile) {
-  if (!createFileLink||creating) return;
+  if (!createFileLink||creating||fileCopy.current) return;
+  const copy=new AbortController();
+  fileCopy.current=copy;
   setFileLinks(current=>({...current,[file.part]:{state:'working'}}));
   try {
-   const url=await createFileLink(file);
+   const url=await createFileLink(file,copy.signal);
+   if (copy.signal.aborted) return;
    // The user may have typed while the file was copying, so use the current fields.
    const added=addFileLink(valuesRef.current,url);
    if (added) setValues(added.values);
    setFileLinks(current=>({...current,[file.part]:{state:'done',url,text:added?'Added to '+added.field:'Both link fields are in use. Copy this link.'}}));
   } catch(failure) {
+   if (copy.signal.aborted) return;
    setFileLinks(current=>({...current,[file.part]:{state:'error',text:failure instanceof Error?failure.message:'Could not create the download link.'}}));
-  }
+  } finally {fileCopy.current=null;}
  }
 
  async function submit(event:FormEvent) {
@@ -247,7 +253,7 @@ export function NewLeadDialog({initial,onSubmit,onClose,findDuplicates,lookupCon
       <span>{file.name}{item?.text&&<small role={item.state==='error'?'alert':'status'}>{item.text}</small>}</span>
       {item?.state==='done'?<a className="project-tag" href={item.url} target="_blank" rel="noopener noreferrer">Open link</a>
        :<button type="button" className="project-tag" disabled={creating||pending} aria-label={'Create download link for '+file.name} onClick={()=>void makeFileLink(file)}>
-        {item?.state==='working'?'Creating…':item?.state==='error'?'Try again':'Create download link'}</button>}
+        {item?.state==='working'?'Copying attachment…':item?.state==='error'?'Try again':'Create download link'}</button>}
      </li>;})}</ul>
     </fieldset>}
    </section>}

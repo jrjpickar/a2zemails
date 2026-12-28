@@ -285,9 +285,16 @@ export async function findLeadDuplicates({email,input,env,fetcher=fetch}) {
 }
 
 const text=(value,max)=>typeof value==='string'?value.slice(0,max):'';
+const validCalendarDate=value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&
+ Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 const deskMatch=match=>({id:text(match?.id,100),source:text(match?.source,20),name:text(match?.name,300),projectName:text(match?.projectName,300),
  address:text(match?.address,300),company:text(match?.company,200),contact:text(match?.contact,200),stage:text(match?.stage,100),
- status:text(match?.status,20),reason:text(match?.reason,40)});
+ status:text(match?.status,20),reason:text(match?.reason,40),
+ ...(match?.source==='opportunity'&&Object.hasOwn(match,'pipelineStage')?{
+  pipelineStage:text(match.pipelineStage,100),
+  value:typeof match.value==='number'&&Number.isFinite(match.value)?match.value:null,
+  dueDate:validCalendarDate(text(match.dueDate,20))?match.dueDate:'',
+ }:{})});
 
 export async function bookManualLead({email,input,env,store=bidReportStore(),fetcher=fetch}) {
  const settings=bidImportSettings(env);

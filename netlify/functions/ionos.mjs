@@ -19,7 +19,8 @@ import nodemailer from 'nodemailer';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, createHash } from 'node:crypto';
 import { stagedAttachments, stagedFiles, CHUNK_BYTES, MAX_DOWNLOAD_BYTES, UPLOAD_REQUEST_LIMIT } from '../../server/staged-attachments.mjs';
 import { largeFileLinks,largeFileRefs,largeFilesEnabled,largeStorageFailure } from '../../server/large-file-links.mjs';
-import { leadFileLinks,openLeadFiles } from '../../server/lead-file-links.mjs';
+import { leadFileLinks,openLeadFiles,LEAD_FILE_LIMIT } from '../../server/lead-file-links.mjs';
+import {leadFileJobs,LEAD_FILE_JOB_MS} from '../../server/lead-file-jobs.mjs';
 import { indexCoverage,searchIndex } from '../../server/index-search.mjs';
 import {archiveStore,removeIndexedAfterUpdate,syncArchive} from '../../server/archive-index.mjs';
 import {searchArchive,buildArchiveSearch} from '../../server/archive-search.mjs';
@@ -77,7 +78,7 @@ async function readInput(request, limit) {
  catch { throw new TypeError('Invalid request body.'); }
 }
 
-export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead,leadFilesFactory=leadFileLinks,campaignsFactory=createCampaignService}={}) {
+export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead,leadFilesFactory=leadFileLinks,leadFileJobsFactory=leadFileJobs,leadFileWorker=false,campaignsFactory=createCampaignService}={}) {
  const enabled = env.A2Z_MODE==='live';
  const allowed = new Set((env.IONOS_ALLOWED_MAILBOXES||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean));
  const admins = seniorAdmins(env);
@@ -233,6 +234,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
  return async function handler(request) {
   const url = new URL(request.url);
   const action = url.searchParams.get('action');
+  if (leadFileWorker!==(action==='lead-file-work')) return reply({error:'Mailbox action unavailable.'},404);
   if (action==='status' && request.method==='GET') return reply({live:enabled,ready,highLevelOrigins:highLevel?.origins||[],highLevelIssues:highLevelSetup?.issues||[],largeFiles:enabled&&largeFilesEnabled(env),contactLookup:Boolean(contacts)});
   if (!ready) return reply({error:'Hosted IONOS is unavailable. Check the deployment settings.'},503);
   const origin = request.headers.get('origin');
@@ -493,6 +495,61 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
      query:env.MAIL_INDEX_DATABASE_URL?archiveFactory({env}).query:undefined});
     return reply(result);
    }
+   if (action==='lead-file-create' && request.method==='POST') {
+    const input=await readInput(request,8192);
+    if (typeof input.id!=='string'||input.id.length>1200||!/^.+:\d+:[1-9]\d*$/s.test(input.id)||
+        typeof input.part!=='string'||input.part.length>64||!/^\d+(?:\.\d+)*$/.test(input.part)) {
+     throw new TypeError('Invalid attachment.');
+    }
+    if (!largeFilesEnabled(env)||!env.URL) return reply({error:'Download links are unavailable. Check the storage and site settings.'},503);
+    const endpoint=new URL('/.netlify/functions/lead-file-background?action=lead-file-work',env.URL);
+    if (endpoint.protocol!=='https:') throw new Error('Invalid site URL.');
+    const id=randomUUID();
+    const job=leadFileJobsFactory(login.email,id);
+    await job.start(input.id,input.part);
+    try {
+     const response=await fetcher(endpoint,{method:'POST',signal:AbortSignal.timeout(8000),headers:{
+      Authorization:usesCookie?'Bearer '+cookie:authorization,'Content-Type':'application/json',
+      ...(switched?{'X-A2Z-Mailbox':login.email}:{}),
+     },body:JSON.stringify({id})});
+     if (response.status!==202) throw new Error('Background job was not accepted.');
+    } catch(error) {await job.remove().catch(()=>{});throw error;}
+    return reply({id},202);
+   }
+   if (action==='lead-file-status' && request.method==='POST') {
+    const {id}=await readInput(request,512);
+    const job=leadFileJobsFactory(login.email,id);
+    const row=(await job.get())?.data;
+    if (!row) return reply({error:'Download link job expired. Create it again.'},404);
+    if (row.state==='done') {
+     const link=new URL('/.netlify/functions/ionos',env.URL);
+     link.search='action=lead-file&id='+row.file.id;
+     return reply({name:row.file.name,url:link.href});
+    }
+    if (row.state==='failed') return reply({error:row.error},422);
+    if (Date.now()-row.startedAt>LEAD_FILE_JOB_MS) return reply({error:'The attachment transfer timed out. Create the link again.'},504);
+    return reply({state:row.state},202);
+   }
+   if (action==='lead-file-work' && request.method==='POST') {
+    const {id}=await readInput(request,512);
+    const job=leadFileJobsFactory(login.email,id);
+    const row=await job.get();
+    if (row?.data.state!=='queued'||Date.now()-row.data.startedAt>LEAD_FILE_JOB_MS) return reply({ok:true});
+    const {message,part,startedAt}=row.data;
+    const claim=await job.save({state:'working',startedAt},row.etag);
+    if (!claim.modified) return reply({ok:true});
+    try {
+     const mailbox=mailboxFactory(configFor(login));
+     const file=await leadFilesFactory(env).create({email:login.email,message,part,
+      stream:consume=>mailbox.streamAttachment(message,part,LEAD_FILE_LIMIT,consume)});
+     await job.save(file?{state:'done',file}:{state:'failed',error:'This attachment is no longer available. Refresh the mailbox.'},claim.etag);
+    } catch(error) {
+     const failure=largeStorageFailure(error);
+     console.warn('[Lead files] Attachment transfer failed',{error:failure.name,status:failure.status});
+     await job.save({state:'failed',error:error instanceof TypeError?error.message:'Could not copy the attachment from IONOS to storage. Try again.'},claim.etag);
+    }
+    return reply({ok:true});
+   }
    if (action==='lead-create' && request.method==='POST') {
     const input=await readInput(request,32000);
     const {status,...result}=await bookLead({email:actor.email,input,env,fetcher});
@@ -725,15 +782,6 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
      throw error;
     }
    }
-   if (action==='lead-file-create' && request.method==='POST') {
-    const input=await readInput(request,8192);
-    const file=await leadFilesFactory(env).create({email:login.email,message:input?.id,part:input?.part,
-     load:()=>mailbox.attachment(input.id,input.part,MAX_DOWNLOAD_BYTES)});
-    if (!file) return reply({error:'This attachment is no longer available. Refresh the mailbox.'},404);
-    const link=new URL('/.netlify/functions/ionos',env.URL||url.origin);
-    link.search='action=lead-file&id='+file.id;
-    return reply({name:file.name,url:link.href});
-   }
    if (action==='attachment-chunk' && request.method==='POST') {
     const input=await readInput(request,4096);
     const chunk=await uploadsFactory(login.email).readChunk(input?.ticket,input?.fileId,input?.index,MAX_DOWNLOAD_BYTES);
@@ -804,7 +852,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
    if (action==='contacts') return reply({
     error:error instanceof TypeError?'Invalid contact search.':'HighLevel contacts are temporarily unavailable.',
    },error instanceof TypeError?400:502);
-   if (action==='lead-file-create') {
+   if (action?.startsWith('lead-file-')) {
     if (error instanceof TypeError) return reply({error:error.message},400);
     const failure=largeStorageFailure(error);
     console.warn('[Lead files] Link could not be created',{error:failure.name,status:failure.status});

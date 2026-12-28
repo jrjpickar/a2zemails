@@ -339,6 +339,24 @@ async function readPart(imap,uid,part,limit,chunkSize) {
 export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, transport=nodemailer.createTransport,fetchGroq}={}) {
  // Senior admin sorting keywords travel with the mailbox config.
  const classify=(subject,body,from)=>classifyBase(subject,body,from,{},config.keywords||[]);
+ async function withAttachment(id,part,consume) {
+   const match=messageLocation(id);
+   if (!match || typeof part!=='string' || part.length>64 || !/^\d+(?:\.\d+)*$/.test(part)) throw new TypeError('Invalid attachment.');
+   const [,path,generation,uid]=match;
+   const imap=new Imap(config.imap);
+   imap.on?.('error',()=>{});
+   try {
+    await imap.connect();
+    const lock=await imap.getMailboxLock(path,{readOnly:true});
+    try {
+     if (String(imap.mailbox.uidValidity)!==generation) return null;
+     const message=await imap.fetchOne(uid,{bodyStructure:true},{uid:true});
+     const file=readerAttachments(message?.bodyStructure).find(item=>item.part===part);
+     if (!file) return null;
+     return await consume(imap,uid,part,file);
+    } finally {lock.release();}
+   } finally {imap.close();}
+ }
  const smtp = transport(config.smtp);
  async function saveSent(message) {
   const imap = new Imap(config.imap);
@@ -1018,26 +1036,21 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
    } finally {imap.close();}
   },
   async attachment(id,part,limit=MAX_STAGED_BYTES) {
-   const match=messageLocation(id);
-   if (!match || typeof part!=='string' || part.length>64 || !/^\d+(?:\.\d+)*$/.test(part)) throw new TypeError('Invalid attachment.');
-   const [,path,generation,uid]=match;
-   const imap=new Imap(config.imap);
-   imap.on?.('error',()=>{});
-   try {
-    await imap.connect();
-    const lock=await imap.getMailboxLock(path,{readOnly:true});
-    try {
-     if (String(imap.mailbox.uidValidity)!==generation) return null;
-     const message=await imap.fetchOne(uid,{bodyStructure:true},{uid:true});
-     const file=readerAttachments(message?.bodyStructure).find(item=>item.part===part);
-     if (!file) return null;
-     if (limit<=0) throw new TypeError('Attachments must total 24 MB or less.');
-     const result=await readPart(imap,uid,part,limit);
-     if (!result) return null;
-     if (result.truncated) throw new TypeError(limit>MAX_STAGED_BYTES ? 'This attachment exceeds the download limit.' : 'Attachments must total 24 MB or less.');
-     return {name:file.name,type:previewType(file,result.raw),content:result.raw};
-    } finally {lock.release();}
-   } finally {imap.close();}
+   return withAttachment(id,part,async(imap,uid,part,file)=>{
+    if (limit<=0) throw new TypeError('Attachments must total 24 MB or less.');
+    const result=await readPart(imap,uid,part,limit);
+    if (!result) return null;
+    if (result.truncated) throw new TypeError(limit>MAX_STAGED_BYTES ? 'This attachment exceeds the download limit.' : 'Attachments must total 24 MB or less.');
+    return {name:file.name,type:previewType(file,result.raw),content:result.raw};
+   });
+  },
+  async streamAttachment(id,part,limit,consume) {
+   return withAttachment(id,part,async(imap,uid,part,file)=>{
+    const {content}=await imap.download(uid,part,{uid:true,maxBytes:limit+1,chunkSize:512*1024});
+    if (!content) return null;
+    try {return await consume({...file,content});}
+    finally {content.destroy();}
+   });
   },
   async update(input) {
    const match = typeof input?.id==='string' && input.id.match(/^(.+):(\d+):(\d+)$/s);

@@ -164,7 +164,11 @@ Keep the bucket private. Enable lifecycle cleanup for incomplete multipart uploa
 
 ### Download links in Create New Lead
 
-When storage is configured, the Create New Lead form lists the PDF and ZIP files in the open email. **Create download link** copies the file (up to 96 MB) to the private bucket under `lead-files/` and puts a link in the PlanHub link field, or in Photos link when PlanHub link is in use. Several files share one link that opens a list. The link does not expire and works for anyone who has it. If the bucket has a lifecycle rule that deletes completed objects, exclude `lead-files/`. Delete an object to turn its link off.
+When storage is configured, the Create New Lead form lists the PDF and ZIP files in the open email. **Create download link** copies the file (up to 256 MiB) in a background function to the private bucket under `lead-files/` and puts a link in the PlanHub link field, or in Photos link when PlanHub link is in use. Several files share one link that opens a list. The link does not expire and works for anyone who has it. If the bucket has a lifecycle rule that deletes completed objects, exclude `lead-files/`. Delete an object to turn its link off.
+
+### Opportunity details in project emails
+
+Project emails show the pipeline stage, opportunity value and bid due date of matching Desk jobs. This needs `integrations/estimating-desk/netlify/lib/lead-duplicates.js` on the Estimating Desk. Deploy the Desk first, from a version that has `inbox-proposal-sent`. Until then the email says that some details are unavailable.
 
 ## Desk proposals move to Proposal Sent
 
