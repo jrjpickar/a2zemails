@@ -27,6 +27,13 @@ test('merged duplicate results keep strongest reasons and distinguish buildings 
  assert.equal(results[1].reason,'same_building');
  assert.equal(results[2].reason,'same_project_name');
 });
+test('a similar name ranks last and never hides a stronger reason for the same job',()=>{
+ const results=mergeDuplicateMatches([
+  {broader:false,matches:[{id:'1',source:'opportunity',reason:'similar_name'},{id:'2',source:'opportunity',reason:'similar_name'}]},
+  {broader:true,matches:[{id:'2',source:'opportunity',reason:'same_project_name'}]},
+ ]);
+ assert.deepEqual(results.map(row=>[row.id,row.reason]),[['2','same_project_name'],['1','similar_name']]);
+});
 test('broader Desk probes find additional projects, tolerate partial failures and never bypass denial',async()=>{
  let calls=0;
  const input={address:'9 Oak Ave, Suite 2, Orange CA',companyName:'Oak Builders Inc',projectName:'ITB: Garden'};

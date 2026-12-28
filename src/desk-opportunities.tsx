@@ -20,7 +20,7 @@ export function DeskOpportunities({query,lookup,sample}:{query?:DuplicateQuery;l
   const request=new AbortController();
   lookup({address,companyName,projectName},request.signal).then(({matches,partial})=>{
    if (request.signal.aborted) return;
-   const rows=matches.filter(row=>row.source==='opportunity'&&row.reason!=='same_building');
+   const rows=matches.filter(row=>row.source==='opportunity'&&!['same_building','similar_name'].includes(row.reason));
    const upgraded=rows.filter(row=>typeof row.pipelineStage==='string');
    setResult({attempt,rows:upgraded,failed:upgraded.length!==rows.length||(partial&&rows.length===0)});
   }).catch(()=>{if(!request.signal.aborted)setResult({attempt,failed:true});});

@@ -7,14 +7,14 @@
 // Matching uses the same addressMatch() as + New Opportunity.
 
 const core = require("./core-store");
-const { addressMatch, parseAddress } = require("./address-match");
+const { addressMatch, parseAddress, similarity } = require("./address-match");
 const { locationId: deskLocationId } = require("./auth");
 const { GHL_BASE, dueDateStore, listRecords, isValidDate, projectNameFieldId, readCustomField, resolveProjectNameFieldId } = require("./due-dates");
 
 const GHL_API_VERSION = "2021-07-28";
 const CACHE_MS = 60 * 1000;
 const MAX_PAGES = 25;
-const RANK = { same_address_company: 0, same_address: 1, same_building: 2, same_project_name: 3 };
+const RANK = { same_address_company: 0, same_address: 1, same_building: 2, same_project_name: 3, similar_name: 4 };
 
 const text = (v) => String(v == null ? "" : v).trim();
 const flat = (v) => text(v).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -23,12 +23,64 @@ const companyKey = (v) => flat(v).replace(/\b(inc|llc|co|corp|corporation|compan
 
 /* ---------- matching (pure) ---------- */
 
+// Same code as index.html, between NAME-CHECK START/END. tests/lead-duplicates.cjs
+// fails if the two copies drift apart.
+/* NAME-CHECK START */
+const similarNames = (() => {
+  // Words that say nothing about which job it is.
+  const GENERIC = new Set(("a an and at by for from in of on or the to with re fw fwd new job jobs project proposal bid bids bidding itb rfp rfq rfi " +
+    "invitation invite request quote estimate change order addendum due demo demolition demolish removal remove interior exterior selective " +
+    "remodel renovation improvement improvements tenant ti construction work scope phase suite ste unit building bldg floor " +
+    "st street ave avenue rd road dr drive blvd boulevard ln lane ct court pl place pkwy parkway hwy highway cir circle ter way n s e w north south east west").split(" "));
+  const startsWithNumber = (v) => /^\s*\d/.test(String(v || ""));
+  const nameWords = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((w) => w.length > 2 && !/^\d+$/.test(w) && !GENERIC.has(w));
+  // Same word, a longer form ("apartment" / "apartments"), or one typo in a long word.
+  // Words with digits ("b12", "tower12") must be equal.
+  function sameWord(a, b) {
+    if (a === b) return true;
+    const short = Math.min(a.length, b.length), gap = Math.abs(a.length - b.length);
+    if (short < 4 || gap > 2 || /\d/.test(a + b)) return false;
+    return a.startsWith(b) || b.startsWith(a) || (short >= 7 && gap <= 1 && similarity(a, b) >= 0.85);
+  }
+
+  // Candidates that share words with the lead's project name or street name.
+  // Returns Map(candidate -> score); rarer shared words score higher. A word many
+  // jobs use ("center", a city) cannot make a match by itself. Two addresses are
+  // left to addressMatch(): the same street with another number is another job.
+  function similarNames(lead, candidates) {
+    const own = [...new Set(nameWords(lead.projectName))];
+    const street = nameWords(parseAddress(String(lead.address || "")).core).filter((w) => !own.includes(w));
+    const leadIsAddress = startsWithNumber(lead.projectName);
+    const words = [...own.map((w) => ({ w, street: leadIsAddress })), ...street.map((w) => ({ w, street: true }))];
+    if (!words.length) return new Map();
+    const rows = (candidates || []).map((c) => {
+      const names = [c.projectName, c.name].filter(Boolean);
+      const named = names.filter((n) => !startsWithNumber(n)).flatMap(nameWords);
+      const all = named.concat(names.filter(startsWithNumber).flatMap((n) => nameWords(parseAddress(n).core)));
+      return { c, hits: words.map((x) => (x.street ? named : all).some((b) => sameWord(x.w, b))) };
+    });
+    const uses = words.map((_, i) => rows.filter((r) => r.hits[i]).length);
+    const common = Math.max(5, rows.length * 0.02);
+    const scores = new Map();
+    for (const { c, hits } of rows) {
+      const shared = words.map((x, i) => i).filter((i) => hits[i]);
+      const rare = shared.filter((i) => uses[i] <= common);
+      if (!rare.length || (shared.length < 2 && words[shared[0]].w.length < 4)) continue;
+      scores.set(c, shared.reduce((sum, i) => sum + Math.log(1 + rows.length / uses[i]), 0));
+    }
+    return scores;
+  }
+  return similarNames;
+})();
+/* NAME-CHECK END */
+
 // lead: { address, companyName, projectName }
 // candidates: [{ id, source, name, projectName, address, company, contact, stage, status, updatedAt }]
 function findLeadDuplicates(lead, candidates, limit = 8) {
   const target = parseAddress(text(lead.address));
   const company = companyKey(lead.companyName);
   const project = flat(lead.projectName);
+  const similar = similarNames(lead, candidates);
   const out = [];
   for (const c of candidates || []) {
     // The opportunity name is usually the job address; the contact address is the fallback.
@@ -38,11 +90,15 @@ function findLeadDuplicates(lead, candidates, limit = 8) {
     if (kind === "same") reason = company && companyKey(c.company) === company ? "same_address_company" : "same_address";
     else if (kind === "building") reason = "same_building";
     else if (project.length >= 6 && (flat(c.projectName) === project || flat(c.name) === project)) reason = "same_project_name";
-    if (reason) out.push({ ...c, reason });
+    else if (similar.has(c)) reason = "similar_name"; // a hint only: never blocks a booking
+    if (reason) out.push({ c, reason });
   }
   return out
-    .sort((a, b) => RANK[a.reason] - RANK[b.reason] || String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
-    .slice(0, limit);
+    .sort((a, b) => RANK[a.reason] - RANK[b.reason] ||
+      (a.reason === "similar_name" ? similar.get(b.c) - similar.get(a.c) : 0) ||
+      String(b.c.updatedAt || "").localeCompare(String(a.c.updatedAt || "")))
+    .slice(0, limit)
+    .map(({ c, reason }) => ({ ...c, reason }));
 }
 
 /* ---------- loading ---------- */

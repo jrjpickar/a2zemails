@@ -27,7 +27,7 @@ const linkFields:Field[]=[
 ];
 const reasonLabels:Record<string,string>={
  same_address_company:'Same address and company',same_address:'Same address',
- same_building:'Same building',same_project_name:'Same project name',
+ same_building:'Same building',same_project_name:'Same project name',similar_name:'Similar name',
 };
 const norm=(value?:string)=>String(value||'').trim().toLowerCase().replace(/\s+/g,' ');
 const digits10=(value?:string)=>String(value||'').replace(/\D/g,'').slice(-10);
