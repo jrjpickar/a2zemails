@@ -30,6 +30,26 @@ export function deskLeadFields(message, body, project) {
     .map(([key,value]) => [key,value.slice(0,2048)]));
 }
 
+// A street address written in running text, such as "Re: Proposal - 123 Main St, Suite 2".
+// A bare number cannot sit inside the street name, so "2026 bid 123 Main St" gives 123 Main St.
+const streetAddress = /\b\d{1,6}[a-z]?\s+(?:(?!\d+\b)[\w.'’-]+\s+){1,5}?(?:street|st|avenue|ave|road|rd|drive|dr|boulevard|blvd|lane|ln|court|ct|place|pl|parkway|pkwy|highway|hwy|circle|cir|terrace|ter|trail|trl|square|sq|plaza|plz|way)\b\.?(?:,?\s*(?:(?:suite|ste|unit|apt)\.?\s*|#\s*)[\w-]+)?/i;
+const deskSubject = /^demo (?:bid|change order)\s*[-–—:]\s*/i;
+// The Desk proposal email: "Kindly find the demolition proposal for <address> attached."
+const deskSentence = /\b(?:proposal|change order)\s+for\s+(\d[^\r\n]{4,200}?)\s+attached\b/i;
+
+// What the reader sends to find the email's Estimating Desk opportunity.
+// Reads more than the Create New Lead fields do, because nothing is booked from it.
+export function deskOpportunityQuery(message, body, project) {
+  const fields = deskLeadFields(message, body, project);
+  const subject = message.subject.replace(/^(?:(?:re|fw|fwd):\s*)+/i, '').trim();
+  const fromDesk = deskSubject.test(subject);
+  // Join quoted, wrapped lines so a sentence in a reply still reads as one line.
+  const text = String(body || message.body || '').slice(0, 30000).replace(/\s*\r?\n[>\s]*/g, ' ');
+  const address = fields.address || subject.match(streetAddress)?.[0] || text.match(deskSentence)?.[1]?.trim() || '';
+  if (!project && !address && !fromDesk && !/^(Bid Invitations|Estimating|RFIs & Change Orders)$/.test(message.category || '')) return undefined;
+  return {address, companyName: fields.companyName || '', projectName: (fields.projectName || '').replace(deskSubject, '')};
+}
+
 const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];
 const dueLabel = String.raw`(?:bids?\s+(?:are\s+)?due(?:\s+date)?|bid\s+(?:submission\s+)?(?:date|deadline)|proposals?\s+due|due\s+date|submission\s+deadline|deadline|due)`;
 const dueValue = String.raw`(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|[a-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})`;

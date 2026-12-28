@@ -7,7 +7,7 @@ import React,{useEffect,useMemo,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Megaphone,Copy as CopyIcon,LayoutDashboard,ClipboardList,FolderKanban,Calculator,FileQuestion,HardHat,Receipt,Truck,Inbox,Send,FileText,Archive,Trash2,ShieldAlert,Plus,Search,SlidersHorizontal,PanelLeft,ChevronDown,ChevronLeft,Star,Paperclip,Reply,ReplyAll,Forward,MoreHorizontal,ArrowUpRight,Mail,Clock3,X,Check,Download,RotateCcw,MailOpen,Menu,ArrowRight,Moon,Palette,Settings2,Users,Sparkles,ShieldCheck} from 'lucide-react';
 import {categories,projects,seed,classify,matchProject,searchMail,initialState,threadFor,rowActions,appendSignature,dashboardQueues} from './model.mjs';
-import {deskLeadFields} from './desk-lead.mjs';
+import {deskLeadFields,deskOpportunityQuery} from './desk-lead.mjs';
 import {NewLeadDialog,type LeadFields} from './new-lead-form';
 import {useItbMailboxes,ItbMailboxLabel} from './itb-mailboxes';
 import {RichMail,type MailBody} from './rich-mail';
@@ -1232,10 +1232,8 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   hostedRequest('lead-duplicates',query,liveToken,signal),[liveToken]);
  const deskBody=currentRow?bodies[currentRow.id]:undefined;
  const deskText=deskBody&&'body' in deskBody?deskBody.body:currentRow?.body;
- const deskFields=currentRow&&hosted&&/:\d+:\d+$/.test(currentRow.id)
-  ?deskLeadFields(currentRow,deskText,project?.name):undefined;
- const deskQuery=deskFields&&(project||deskFields.address||/^(Bid Invitations|Estimating|RFIs & Change Orders)$/.test(currentRow?.category||''))
-  ?{address:deskFields.address||'',companyName:deskFields.companyName||'',projectName:deskFields.projectName||''}:undefined;
+ const deskQuery=currentRow&&hosted&&/:\d+:\d+$/.test(currentRow.id)
+  ?deskOpportunityQuery(currentRow,deskText,project?.name):undefined;
 
  function renderDraftFile(key:string,name:string,open:()=>void,remove:()=>void) {
   return <span className="draft-attachment" key={key}>
