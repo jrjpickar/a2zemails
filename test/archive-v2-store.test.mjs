@@ -82,6 +82,28 @@ test('dual mode writes both tables with identical ids; v2 truncation and repairs
  } finally {await db.close();}
 });
 
+test('flag checks rewrite only the rows whose flags changed', {skip:!engine,timeout:120000},async()=>{
+ resetSearchModeCache();
+ const {db,store}=await open();
+ try {
+  const email='quiet@example.test',key=mailboxKey(email);
+  await store.commit(email,await folderState(store,email),delta({rows:[row(1,{flags:['\\Seen','\\Answered']}),row(2),row(3),row(4)]}),[]);
+  // Row 4 has no stored flags (older row): it must still be filled in.
+  for (const [table,column] of [['mail_search_messages','data'],['mail_search_v2','meta']])
+   await db.query(`UPDATE a2z_private.${table} SET ${column}=${column}-'flags' WHERE mailbox_key=$1 AND uid=4`,[key]);
+  const versions=async table=>Object.fromEntries((await db.query(`SELECT uid,xmin::text AS version FROM a2z_private.${table} WHERE mailbox_key=$1`,[key])).rows.map(r=>[Number(r.uid),r.version]));
+  const before={old:await versions('mail_search_messages'),v2:await versions('mail_search_v2')};
+  // 1: same flags in another order. 2: unchanged. 3: a flag that is neither starred nor unread changed.
+  await store.commit(email,(await store.folders(email))[0],delta({flags:{1:['\\Answered','\\Seen'],2:[],3:['\\Answered'],4:[]}}),[1,2,3,4]);
+  for (const [table,column,was] of [['mail_search_messages','data',before.old],['mail_search_v2','meta',before.v2]]) {
+   const now=await versions(table);
+   assert.deepEqual([1,2,3,4].map(uid=>now[uid]!==was[uid]),[false,false,true,true],table+' rewritten rows');
+   const flags=(await db.query(`SELECT ${column}->'flags' AS flags FROM a2z_private.${table} WHERE mailbox_key=$1 AND uid IN (3,4) ORDER BY uid`,[key])).rows.map(r=>r.flags);
+   assert.deepEqual(flags,[['\\Answered'],[]],table+' stored flags');
+  }
+ } finally {await db.close();}
+});
+
 test('dual mode: flags and deletions reach both tables', {skip:!engine,timeout:120000},async()=>{
  resetSearchModeCache();
  const {db,store}=await open();

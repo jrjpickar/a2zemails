@@ -201,6 +201,7 @@ export function archiveStore({env=process.env,pool}={}) {
     }
     if (delta.flags&&!delta.reset&&flagUids.length) {
      const flags=cleanDeep(delta.flags),present=Object.keys(flags).map(Number);
+     // Write only rows whose flags changed (order ignored). Rewriting every checked row bloats the indexes.
      for (const table of tables_.writeTables) {
       const column=table===SEARCH_TABLES.v2?'meta':'data';
       await client.query(`DELETE FROM a2z_private.${table} WHERE mailbox_key=$1 AND path=$2 AND uid=ANY($3::bigint[]) AND NOT(uid=ANY($4::bigint[]))`,
@@ -208,7 +209,9 @@ export function archiveStore({env=process.env,pool}={}) {
       if (present.length) await client.query(`UPDATE a2z_private.${table} m
        SET ${column}=jsonb_set(m.${column},'{flags}',r.flags),starred=r.starred,unread=r.unread
        FROM jsonb_to_recordset($3::jsonb) AS r(uid bigint,flags jsonb,starred boolean,unread boolean)
-       WHERE m.mailbox_key=$1 AND m.path=$2 AND m.uid=r.uid`,[key,state.path,JSON.stringify(present.map(uid=>({uid,flags:flags[uid],
+       WHERE m.mailbox_key=$1 AND m.path=$2 AND m.uid=r.uid
+        AND (m.starred IS DISTINCT FROM r.starred OR m.unread IS DISTINCT FROM r.unread
+         OR (m.${column}->'flags' @> r.flags AND r.flags @> (m.${column}->'flags')) IS NOT TRUE)`,[key,state.path,JSON.stringify(present.map(uid=>({uid,flags:flags[uid],
         starred:flags[uid].includes('\\Flagged'),unread:!flags[uid].includes('\\Seen')})))]);
      }
     }
