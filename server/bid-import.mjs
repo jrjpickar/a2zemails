@@ -260,8 +260,11 @@ export async function findLeadDuplicates({email,input,env,fetcher=fetch}) {
  const {desk}=bidLeadConfig(env);
  if (!settings||!desk) return {status:503,error:'The Estimating Desk duplicate check is not configured.'};
  const query={address:clean(input?.address,300),companyName:clean(input?.companyName,200),projectName:clean(input?.projectName,300)};
+ const contactEmail=clean(input?.contactEmail,254).toLowerCase();
  if (!query.address&&!query.projectName) return {status:200,matches:[],checked:0};
  const probes=duplicateQueries(query);
+ // The sender only needs asking once, with the original words.
+ if (contactEmail) probes[0]={...probes[0],query:{...probes[0].query,contactEmail}};
  async function probe(item) {
   const result=await fetcher(settings.duplicatesUrl,{
    method:'POST',headers:{Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'},

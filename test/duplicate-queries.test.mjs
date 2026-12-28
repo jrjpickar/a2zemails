@@ -54,3 +54,13 @@ test('broader Desk probes find additional projects, tolerate partial failures an
  const failed=await findLeadDuplicates({email:'est@a2z.test',input,env,fetcher:async()=>{throw new Error('offline');}});
  assert.equal(failed.status,502,'a failed primary check is never clean');
 });
+test('the sender goes to the Desk once, only when the reader sends it',async()=>{
+ const bodies=[];
+ const fetcher=async(url,options)=>{bodies.push(JSON.parse(options.body));return Response.json({matches:bodies.length===1?[{id:'n1',source:'opportunity',reason:'same_contact',pipelineStage:'Proposal Sent'}]:[],checked:9});};
+ const found=await findLeadDuplicates({email:'est@a2z.test',input:{projectName:'Re: Northridge RFI',contactEmail:'June@GC.test'},env,fetcher});
+ assert.deepEqual([found.matches[0].reason,found.matches[0].pipelineStage],['same_contact','Proposal Sent']);
+ assert.deepEqual(bodies.map(body=>body.contactEmail),['june@gc.test',...bodies.slice(1).map(()=>undefined)]);
+ bodies.length=0;
+ await findLeadDuplicates({email:'est@a2z.test',input:{projectName:'Northridge RFI'},env,fetcher});
+ assert.ok(bodies.every(body=>!('contactEmail' in body)));
+});

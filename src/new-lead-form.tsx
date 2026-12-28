@@ -5,7 +5,7 @@ export type LeadUser={email:string;name:string};
 export type AdditionalGc={contactId?:string;companyName:string;firstName?:string;lastName?:string;email?:string;phone?:string;temperature?:string};
 export type LeadSubmission=Record<string,string|boolean|AdditionalGc[]|undefined>;
 export type DeskMatch={id:string;source?:string;name:string;projectName?:string;address:string;company:string;contact?:string;stage?:string;status:string;reason:string};
-export type DuplicateQuery={address:string;companyName:string;projectName:string};
+export type DuplicateQuery={address:string;companyName:string;projectName:string;contactEmail?:string};
 type LeadContact={id:string;name:string;firstName:string;lastName:string;email:string;phone:string;companyName:string;address:string;temperature:string};
 export type LeadFile={part:string;name:string;size?:number};
 type Lookup=(query:string,signal:AbortSignal)=>Promise<LeadContact[]>;
@@ -27,7 +27,7 @@ const linkFields:Field[]=[
 ];
 const reasonLabels:Record<string,string>={
  same_address_company:'Same address and company',same_address:'Same address',
- same_building:'Same building',same_project_name:'Same project name',similar_name:'Similar name',
+ same_building:'Same building',same_project_name:'Same project name',same_contact:'Same contact',similar_name:'Similar name',
 };
 const norm=(value?:string)=>String(value||'').trim().toLowerCase().replace(/\s+/g,' ');
 const digits10=(value?:string)=>String(value||'').replace(/\D/g,'').slice(-10);

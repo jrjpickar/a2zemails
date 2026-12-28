@@ -37,6 +37,9 @@ const deskSubject = /^demo (?:bid|change order)\s*[-–—:]\s*/i;
 // The Desk proposal email: "Kindly find the demolition proposal for <address> attached."
 const deskSentence = /\b(?:proposal|change order)\s+for\s+(\d[^\r\n]{4,200}?)\s+attached\b/i;
 
+// Mail sorted as General that still reads like a job.
+const jobSubject = /\b(?:demo(?:lition)?|bids?|bidding|quotes?|proposals?|estimates?|pricing|plans?|scope|job ?walk|site (?:walk|visit)|project)\b/i;
+
 // What the reader sends to find the email's Estimating Desk opportunity.
 // Reads more than the Create New Lead fields do, because nothing is booked from it.
 export function deskOpportunityQuery(message, body, project) {
@@ -46,8 +49,10 @@ export function deskOpportunityQuery(message, body, project) {
   // Join quoted, wrapped lines so a sentence in a reply still reads as one line.
   const text = String(body || message.body || '').slice(0, 30000).replace(/\s*\r?\n[>\s]*/g, ' ');
   const address = fields.address || subject.match(streetAddress)?.[0] || text.match(deskSentence)?.[1]?.trim() || '';
-  if (!project && !address && !fromDesk && !/^(Bid Invitations|Estimating|RFIs & Change Orders)$/.test(message.category || '')) return undefined;
-  return {address, companyName: fields.companyName || '', projectName: (fields.projectName || '').replace(deskSubject, '')};
+  if (!project && !address && !fromDesk && !/^(Bid Invitations|Estimating|RFIs & Change Orders)$/.test(message.category || '')
+    && !(message.category === 'General' && jobSubject.test(subject))) return undefined;
+  return {address, companyName: fields.companyName || '', projectName: (fields.projectName || '').replace(deskSubject, ''),
+    ...(fields.email ? {contactEmail: fields.email.toLowerCase()} : {})};
 }
 
 const months = ['january','february','march','april','may','june','july','august','september','october','november','december'];

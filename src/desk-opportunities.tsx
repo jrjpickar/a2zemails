@@ -8,24 +8,28 @@ export type Opportunity={
 };
 type Lookup=(query:DuplicateQuery,signal:AbortSignal)=>Promise<{matches:Opportunity[];partial?:boolean}>;
 
+const matchNote:Record<string,string>={same_contact:'Matched by sender',similar_name:'Possible match: similar name'};
 const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2,minimumFractionDigits:0});
 const dates=new Intl.DateTimeFormat('en-US',{dateStyle:'medium',timeZone:'UTC'});
 
 export function DeskOpportunities({query,lookup,sample}:{query?:DuplicateQuery;lookup:Lookup;sample?:Opportunity[]}) {
  const [attempt,setAttempt]=useState(0);
  const [result,setResult]=useState<{attempt:number;rows?:Opportunity[];failed?:boolean}>();
- const address=query?.address||'',companyName=query?.companyName||'',projectName=query?.projectName||'';
+ const address=query?.address||'',companyName=query?.companyName||'',projectName=query?.projectName||'',contactEmail=query?.contactEmail||'';
  useEffect(()=>{
   if (!address&&!projectName) return;
   const request=new AbortController();
-  lookup({address,companyName,projectName},request.signal).then(({matches,partial})=>{
+  lookup({address,companyName,projectName,...(contactEmail?{contactEmail}:{})},request.signal).then(({matches,partial})=>{
    if (request.signal.aborted) return;
-   const rows=matches.filter(row=>row.source==='opportunity'&&!['same_building','similar_name'].includes(row.reason));
+   const found=matches.filter(row=>row.source==='opportunity'&&row.reason!=='same_building');
+   const sure=found.filter(row=>row.reason!=='similar_name');
+   // A similar name may be another job: show it only when nothing better matched, and say so.
+   const rows=sure.length?sure:found.slice(0,3);
    const upgraded=rows.filter(row=>typeof row.pipelineStage==='string');
    setResult({attempt,rows:upgraded,failed:upgraded.length!==rows.length||(partial&&rows.length===0)});
   }).catch(()=>{if(!request.signal.aborted)setResult({attempt,failed:true});});
   return ()=>request.abort();
- },[address,companyName,projectName,lookup,attempt]);
+ },[address,companyName,projectName,contactEmail,lookup,attempt]);
 
  if (!sample&&!query) return null;
  const active=result?.attempt===attempt?result:undefined;
@@ -37,7 +41,8 @@ export function DeskOpportunities({query,lookup,sample}:{query?:DuplicateQuery;l
    {sample?<small>Sandbox data</small>:<button type="button" className="icon" title="Refresh opportunity data" aria-label="Refresh opportunity data" onClick={()=>setAttempt(value=>value+1)}><RefreshCw size={15}/></button>}
   </header>
   {rows.map(row=><article key={row.id}>
-   <h3>{row.projectName||row.name}{row.company&&<small>{row.company}</small>}</h3>
+   <h3>{row.projectName||row.name}{row.company&&<small>{row.company}</small>}
+    {matchNote[row.reason]&&<small>{matchNote[row.reason]}</small>}</h3>
    <dl><div><dt>Pipeline stage</dt><dd>{row.pipelineStage||'Unavailable'}</dd></div>
     <div><dt>Opportunity value</dt><dd>{typeof row.value==='number'?usd.format(row.value):'Unavailable'}</dd></div>
     <div><dt>Bid due date</dt><dd>{row.dueDate?dates.format(new Date(row.dueDate+'T00:00:00Z')):'No due date'}</dd></div></dl>

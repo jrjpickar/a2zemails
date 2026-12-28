@@ -41,8 +41,10 @@ test('the opportunity lookup reads the job from the subject and from Desk propos
  assert.equal(address('Anything','Site address: 9 Oak Road, Testville'),'9 Oak Road, Testville','a labeled address wins');
  const body='On Monday A2Z wrote:\n> Kindly find the demolition proposal for 500 Broadway,\n> Testville, CA attached. Please confirm receipt.';
  assert.deepEqual(deskOpportunityQuery(mail('RE: Demo Bid - Garden Terrace'),body),
-  {address:'500 Broadway, Testville, CA',companyName:'',projectName:'Garden Terrace'});
+  {address:'500 Broadway, Testville, CA',companyName:'',projectName:'Garden Terrace',contactEmail:'pat@example.test'});
  assert.equal(deskOpportunityQuery(mail('Demo Change Order - Garden Terrace'),'').projectName,'Garden Terrace');
+ assert.equal(deskOpportunityQuery(mail('Sample Clinic Testville CA - Demo Quote'),'').contactEmail,'pat@example.test','a job-like subject is looked up in General too');
+ assert.equal(deskOpportunityQuery(mail('Northside RFI',{folder:'Sent',category:'RFIs & Change Orders',from:'est@a2z.test',to:'Pat <Pat@Example.test>'}),'').contactEmail,'pat@example.test','sent mail uses the recipient');
  assert.equal(deskOpportunityQuery(mail('Lunch on 12/28'),'See you at noon'),undefined,'ordinary mail asks the Desk nothing');
  assert.equal(deskOpportunityQuery(mail('Garden Terrace',{category:'Estimating'}),'').projectName,'Garden Terrace');
  assert.equal(deskLeadFields(mail('Re: Proposal - 123 Sample St'),'').address,undefined,'Create New Lead fields stay as they were');

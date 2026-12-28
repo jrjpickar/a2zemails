@@ -25,7 +25,7 @@ export function duplicateQueries(query) {
  }).slice(0,4);
 }
 
-const strength={same_address_company:0,same_address:1,same_building:2,same_project_name:3,similar_name:4};
+const strength={same_address_company:0,same_address:1,same_building:2,same_project_name:3,same_contact:4,similar_name:5};
 export function mergeDuplicateMatches(responses,limit=20) {
  const found=new Map();
  for (const {matches,broader} of responses) for (const raw of matches) {

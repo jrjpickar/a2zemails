@@ -14,7 +14,7 @@ const { GHL_BASE, dueDateStore, listRecords, isValidDate, projectNameFieldId, re
 const GHL_API_VERSION = "2021-07-28";
 const CACHE_MS = 60 * 1000;
 const MAX_PAGES = 25;
-const RANK = { same_address_company: 0, same_address: 1, same_building: 2, same_project_name: 3, similar_name: 4 };
+const RANK = { same_address_company: 0, same_address: 1, same_building: 2, same_project_name: 3, same_contact: 4, similar_name: 5 };
 
 const text = (v) => String(v == null ? "" : v).trim();
 const flat = (v) => text(v).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -33,7 +33,7 @@ const similarNames = (() => {
     "remodel renovation improvement improvements tenant ti construction work scope phase suite ste unit building bldg floor " +
     "st street ave avenue rd road dr drive blvd boulevard ln lane ct court pl place pkwy parkway hwy highway cir circle ter way n s e w north south east west").split(" "));
   const startsWithNumber = (v) => /^\s*\d/.test(String(v || ""));
-  const nameWords = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((w) => w.length > 2 && !/^\d+$/.test(w) && !GENERIC.has(w));
+  const nameWords = (v) => String(v || "").toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((w) => w.length > 2 && !/^\d+$/.test(w) && !GENERIC.has(w));
   // Same word, a longer form ("apartment" / "apartments"), or one typo in a long word.
   // Words with digits ("b12", "tower12") must be equal.
   function sameWord(a, b) {
@@ -70,17 +70,42 @@ const similarNames = (() => {
     }
     return scores;
   }
-  return similarNames;
+  return Object.assign(similarNames, { nameWords, sameWord });
 })();
 /* NAME-CHECK END */
 
-// lead: { address, companyName, projectName }
+// Jobs of the person (or company domain) an email is from. Most jobs are named
+// by address, so "Northridge O'Reilly's RFI" matches no name, but its sender
+// and the city do. Returns the jobs that share the most words with the subject;
+// with no shared word, only a sender's single open job.
+const SHARED_MAIL = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|me|mac|aol|att|sbcglobal|comcast|verizon|cox|protonmail|proton)\./;
+function contactJobs(lead, candidates) {
+  const email = text(lead.contactEmail).toLowerCase();
+  const domain = email.split("@")[1] || "";
+  if (!domain) return new Set();
+  const words = [...new Set(similarNames.nameWords(`${text(lead.projectName)} ${text(lead.address)}`))];
+  const jobs = [];
+  for (const c of candidates || []) {
+    const from = text(c.email).toLowerCase();
+    const person = from === email;
+    if (c.source !== "opportunity" || !(person || (!SHARED_MAIL.test(domain) && from.endsWith("@" + domain)))) continue;
+    const names = similarNames.nameWords([c.name, c.projectName, c.address].map(text).join(" "));
+    jobs.push({ c, person, shared: words.filter((w) => names.some((n) => similarNames.sameWord(w, n))).length });
+  }
+  const best = Math.max(0, ...jobs.map((j) => j.shared));
+  if (best) return new Set(jobs.filter((j) => j.shared === best).map((j) => j.c));
+  const open = jobs.filter((j) => j.person && j.c.status === "open");
+  return new Set(open.length === 1 ? [open[0].c] : []);
+}
+
+// lead: { address, companyName, projectName, contactEmail? } (contactEmail: only the Inbox reader sends it)
 // candidates: [{ id, source, name, projectName, address, company, contact, stage, status, updatedAt }]
 function findLeadDuplicates(lead, candidates, limit = 8) {
   const target = parseAddress(text(lead.address));
   const company = companyKey(lead.companyName);
   const project = flat(lead.projectName);
   const similar = similarNames(lead, candidates);
+  const theirs = contactJobs(lead, candidates);
   const out = [];
   for (const c of candidates || []) {
     // The opportunity name is usually the job address; the contact address is the fallback.
@@ -90,6 +115,7 @@ function findLeadDuplicates(lead, candidates, limit = 8) {
     if (kind === "same") reason = company && companyKey(c.company) === company ? "same_address_company" : "same_address";
     else if (kind === "building") reason = "same_building";
     else if (project.length >= 6 && (flat(c.projectName) === project || flat(c.name) === project)) reason = "same_project_name";
+    else if (theirs.has(c)) reason = "same_contact";
     else if (similar.has(c)) reason = "similar_name"; // a hint only: never blocks a booking
     if (reason) out.push({ c, reason });
   }
