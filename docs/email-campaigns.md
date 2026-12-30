@@ -10,7 +10,7 @@ Sending stays off until the last two steps.
 2. Deploy the site. `campaign-worker-scheduled` runs every 5 minutes and starts `campaign-worker-background`.
 3. Open `https://<site>/unsubscribe/health`. It must answer `ok`.
 4. In IONOS and DNS, check SPF, DKIM and DMARC for the sending domain. The app only reads these records.
-5. In Admin console > Email Campaigns, save the business mailing address, set a sender name, and add campaign managers.
+5. In Admin console > Email Campaigns, save the business mailing address, optionally set a sender name, and add campaign managers. A blank name uses the mailbox address in the From field. Save settings to change the name for future sends.
 6. Set `CAMPAIGN_SENDING_ENABLED=true` in Netlify and redeploy.
 7. Turn on one mailbox that is not a primary business mailbox. Send a test to yourself, then launch a small list.
 

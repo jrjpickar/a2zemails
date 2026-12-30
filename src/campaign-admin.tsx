@@ -12,7 +12,7 @@ function MailboxForm({box,data,busy,save}:{box:Box;data:Data;busy:boolean;save:(
  const input=(enabled:boolean)=>({email:box.email,enabled,senderName:form.senderName,replyTo:form.replyTo,daily_limit,hourly_limit,days,start_minute,end_minute,timezone,confirmEmail});
  return <form className="campaign-box" onSubmit={(event:FormEvent)=>{event.preventDefault();void save(input(box.enabled));}}>
   <div className="campaign-grid">
-   <label>Sender name people see<input value={form.senderName} maxLength={80} disabled={busy} onChange={event=>setForm({...form,senderName:event.target.value})}/></label>
+   <label>Sender name (optional)<input value={form.senderName} maxLength={80} placeholder="Leave blank to send from the email address" disabled={busy} onChange={event=>setForm({...form,senderName:event.target.value})}/><small>Leave blank to show only the mailbox address in the From field.</small></label>
    <label>Replies go to<select value={form.replyTo} disabled={busy} onChange={event=>setForm({...form,replyTo:event.target.value})}><option value="">This mailbox</option>
     {data.users.filter(user=>user.email!==box.email).map(user=><option key={user.email} value={user.email}>{user.email}</option>)}</select></label>
   </div>
@@ -24,7 +24,7 @@ function MailboxForm({box,data,busy,save}:{box:Box;data:Data;busy:boolean;save:(
   <div className="campaign-actions">
    <button className="project-tag" disabled={busy}>Save settings</button>
    {box.enabled?<button type="button" className="project-tag rose" disabled={busy} onClick={()=>void save({email:box.email,enabled:false})}>Turn off now</button>:
-    <button type="button" className="send" disabled={busy||!box.hasPassword||!form.senderName.trim()||(box.protected&&confirmEmail.trim().toLowerCase()!==box.email)} onClick={()=>void save(input(true))}>Turn on campaign sending</button>}
+    <button type="button" className="send" disabled={busy||!box.hasPassword||(box.protected&&confirmEmail.trim().toLowerCase()!==box.email)} onClick={()=>void save(input(true))}>Turn on campaign sending</button>}
   </div>
  </form>;
 }
@@ -65,7 +65,7 @@ export function CampaignAdmin({request}:{request:Request}) {
    <button type="button" className="campaign-row" aria-expanded={open===box.email} onClick={()=>setOpen(open===box.email?'':box.email)}>
     <span><b>{box.email}</b><small>{box.enabled?box.sentToday+' sent today, '+box.remainingToday+' left. '+box.daily_limit+' a day, '+box.hourly_limit+' an hour':box.protected?'Primary business mailbox':'Not used for campaigns'}{box.lastError&&' · '+box.lastError}</small></span>
     <span className={'tag '+(box.enabled?'green':'gray')}>{box.enabled?'On':'Off'}</span></button>
-   {open===box.email&&<MailboxForm key={box.email+box.enabled} box={box} data={data} busy={busy} save={input=>save('admin-mailbox',input)}/>}
+   {open===box.email&&<MailboxForm key={box.email+box.enabled+box.senderName} box={box} data={data} busy={busy} save={input=>save('admin-mailbox',input)}/>}
   </li>)}</ul>
 
   <form className="team-onboard" onSubmit={event=>{event.preventDefault();void save('admin-manager',{email:manager,mailboxes:allowed}).then(done=>{if(done){setManager('');setAllowed([]);}});}}>

@@ -168,7 +168,7 @@ function Builder({draftId,overview,request,lookup,account,onSaved,onLaunched,onD
   {error&&<p role="alert">{error}</p>}{note&&<p role="status">{note}</p>}
   {step===0&&<>
    <label>Campaign name<input value={form.name} maxLength={120} autoFocus onChange={event=>set({name:event.target.value})} placeholder="Example: Irvine TI contractors, January"/></label>
-   <label>Send from<select value={form.mailbox} onChange={event=>{const box=boxes.find(item=>item.email===event.target.value)!;set({mailbox:box.email,rules:pickRules(box)});}}>{boxes.map(box=><option key={box.email} value={box.email}>{box.senderName} ({box.email})</option>)}</select></label>
+   <label>Send from<select value={form.mailbox} onChange={event=>{const box=boxes.find(item=>item.email===event.target.value)!;set({mailbox:box.email,rules:pickRules(box)});}}>{boxes.map(box=><option key={box.email} value={box.email}>{box.senderName?box.senderName+' ('+box.email+')':box.email}</option>)}</select></label>
    <button type="button" className="send" disabled={busy||!form.name.trim()} onClick={()=>void go(1)}>Next: recipients</button>
   </>}
   {step===1&&<>
@@ -218,11 +218,11 @@ function Builder({draftId,overview,request,lookup,account,onSaved,onLaunched,onD
   </>}
   {step===4&&preview&&<>
    <div className="admin-stats"><Stat label="Recipients to email" value={preview.sendable}/><Stat label="Without a permission value" value={preview.unconfirmed} warn={!!preview.unconfirmed}/><Stat label="Estimated finish" value={preview.estimate?when(preview.estimate,form.rules.timezone):'Not possible with these limits'}/></div>
-   <p>From {boxes.find(box=>box.email===form.mailbox)?.senderName} ({form.mailbox}). {form.mode==='drip'?form.perInterval+' every '+form.intervalMinutes+' minutes':'Paced through each hour'}, up to {form.rules.hourly_limit} an hour and {form.rules.daily_limit} a day.</p>
+   <p>From {boxes.find(box=>box.email===form.mailbox)?.senderName?boxes.find(box=>box.email===form.mailbox)?.senderName+' ('+form.mailbox+')':form.mailbox}. {form.mode==='drip'?form.perInterval+' every '+form.intervalMinutes+' minutes':'Paced through each hour'}, up to {form.rules.hourly_limit} an hour and {form.rules.daily_limit} a day.</p>
    {preview.endsBeforeDone&&<p role="alert">The end date comes before the estimated finish, so some people will not be emailed.</p>}
    {blockers.map(text=><p key={text} role="alert">{text}</p>)}
    <Panel title="Message preview">{preview.messages.map((item:any,index:number)=><article key={index} className="campaign-message"><small>{item.template} · to {item.to}</small><p><b>{item.subject}</b></p><p className="campaign-body">{item.body}</p></article>)}
-    <small>Your sender name, business name, mailing address and an unsubscribe link are added below each message.</small></Panel>
+    <small>Your sender name (if set), business name, mailing address and an unsubscribe link are added below each message.</small></Panel>
    <Panel title="Attachments">{(detail?.campaign?.attachments||[]).length?<ul>{detail.campaign.attachments.map((file:any)=><li key={file.id}>{file.filename}</li>)}</ul>:<p>No attachments.</p>}</Panel>
    <Panel title="Send a test"><label>Send the test to an A2Z mailbox<input type="email" value={testTo} onChange={event=>setTestTo(event.target.value)}/></label>
     <label className="campaign-check"><input type="checkbox" checked={testOk} onChange={event=>setTestOk(event.target.checked)}/> Send one real test email to this address</label>

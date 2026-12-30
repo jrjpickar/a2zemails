@@ -345,7 +345,6 @@ export function createCampaignService(env,{pool,db,directory,makeMailbox=createI
     const settings=await settingsRow(query),box=await boxFor(query,who,campaign.mailbox);
     if (settings.paused_all) throw new CampaignError('All campaigns are paused. A senior admin can resume them.',409);
     if (!settings.mailing_address) throw new CampaignError('A senior admin must add the business mailing address first.',409);
-    if (!box.sender_name) throw new CampaignError('A senior admin must set the sender name for this mailbox.',409);
     if (!campaign.eligibility) throw new CampaignError('An administrator must confirm that these recipients are eligible.',409);
     const start=campaign.start_at?new Date(campaign.start_at).getTime():0;
     if (campaign.mode==='scheduled'&&start<=now()) throw new TypeError('Choose a start time in the future.');
@@ -528,7 +527,6 @@ export function createCampaignService(env,{pool,db,directory,makeMailbox=createI
     const rules=cleanRules(input,current?ruleRow(current):defaults);
     const sender=input.senderName===undefined?current?.sender_name||'':text(input.senderName,80,'sender name');
     if (/[<>"@,;:\\]/.test(sender)) throw new TypeError('The sender name can have letters, numbers, spaces and simple punctuation only.');
-    if (enabled&&!sender) throw new TypeError('Enter the sender name people will see.');
     const reply=input.replyTo===undefined?current?.reply_to||'':input.replyTo?normalizeEmail(input.replyTo):'';
     if (input.replyTo&&(!reply||!(await directory.access(reply)).allowed)) throw new TypeError('The reply-to address must be an active A2Z mailbox, so replies reach the inbox.');
     if (input.replyTo&&reply!==email&&!await campaignPassword(env,directory,reply)) throw new TypeError('Save the password for '+reply+' in Admin console > Team first. Unsubscribe replies are read there.');

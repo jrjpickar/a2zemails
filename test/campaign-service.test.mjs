@@ -252,3 +252,18 @@ test('campaign files respect mailbox access, limits and launch lock',options,asy
  await app.work();
  assert.equal(app.state.sent.at(-1).attachments[0].filename,'plans.pdf');
 });
+
+test('sender name can be changed or cleared for enabled campaigns',options,async()=>{
+ const app=await fixture();await app.enable();
+ const id=await app.draft({people:['a@gc.example']});
+ await app.ok(senior,'admin-mailbox',{email:box,enabled:true,senderName:''});
+ await app.ok(manager,'test',{id,to:senior,confirm:true});
+ assert.equal(app.state.sent.at(-1).from,box);
+ await app.launch(id);
+ await app.work();
+ assert.equal(app.state.sent.at(-1).from,box);
+ await app.ok(senior,'admin-mailbox',{email:box,enabled:true,senderName:'Estimating Team'});
+ const data=await app.ok(senior,'admin-get');
+ assert.equal(data.mailboxes.find(item=>item.email===box).senderName,'Estimating Team');
+ assert.equal((await app.call(senior,'admin-mailbox',{email:box,senderName:'Bad\r\nBcc: x@y.example'})).status,400);
+});
