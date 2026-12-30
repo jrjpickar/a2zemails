@@ -8,6 +8,7 @@ import {audit,CampaignError,campaignDatabase,classifyReply,listReplies,pauseCamp
 import {campaignIncident,lockMailbox,sentCounts} from './queue.mjs';
 import {campaignPassword,mailboxConfig,refreshDomain,sendingEnabled,unsubscribeBase} from './worker.mjs';
 import {checkDomain,domainFailure} from './dns-check.mjs';
+import {attachmentList,attachmentFiles,parseCampaignAttachment,MAX_ATTACHMENT_BYTES,MAX_ATTACHMENT_COUNT} from './attachments.mjs';
 
 // Every campaign request from the inbox lands here. Permission is decided from the signed-in person on the server:
 // senior admins control settings, chosen managers work with the mailboxes a senior admin gave them, and an admin
@@ -174,7 +175,7 @@ export function createCampaignService(env,{pool,db,directory,makeMailbox=createI
    const scanned=Boolean(scan?.scanned_at&&row.launched_at&&new Date(scan.scanned_at)>new Date(row.launched_at));
    const incident=await campaignIncident(query,row.id);
    return {listKey:listKey(counts.pending||0,row.import_summary),needsReview:row.status==='paused'&&(row.auto_paused||Boolean(incident.reason)),reviewReason:incident.reason,campaign:{id:row.id,name:row.name,mailbox:row.mailbox,status:row.status,mode:row.mode,startAt:row.start_at,expiresAt:row.expires_at,perInterval:row.per_interval,intervalMinutes:row.interval_minutes,
-    ...ruleRow(row),rotation:row.rotation,templates:row.templates,importSummary:row.import_summary,eligibility:row.eligibility,pauseReason:row.pause_reason,autoPaused:row.auto_paused},
+    ...ruleRow(row),rotation:row.rotation,templates:row.templates,attachments:await attachmentList(query,row.id),importSummary:row.import_summary,eligibility:row.eligibility,pauseReason:row.pause_reason,autoPaused:row.auto_paused},
     stats:readStats(counts,{scanned}),unconfirmed:counts.unconfirmed,recipients,events,templates:templates.map(item=>({id:item.id,name:item.name,version:item.version,stats:readStats(item,{scanned})})),
     replies:await listReplies(database(),{mailboxes:who.mailboxes,campaignId:row.id})};
   },
@@ -201,6 +202,29 @@ export function createCampaignService(env,{pool,db,directory,makeMailbox=createI
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$17,$18)`,[...values,who.actor]);
     await audit(query,{actor:who.actor,action:current?'edit':'create',mailbox,campaignId:values[0],detail:{name,mode},now:now()});
     return {id:values[0]};
+   });
+  },
+  async 'attachment-add'(who,input) {
+   const file=parseCampaignAttachment(input);
+   return database().tx(async query=>{
+    const campaign=await campaignFor(query,who,input.id,{lock:true});draftOnly(campaign);
+    const files=await attachmentList(query,campaign.id);
+    if (files.length>=MAX_ATTACHMENT_COUNT||files.reduce((sum,item)=>sum+item.size,0)+file.content.length>MAX_ATTACHMENT_BYTES)
+     throw new TypeError('Attach up to 5 files totaling 3 MB.');
+    const attachmentId=randomUUID();
+    await query('INSERT INTO a2z_private.campaign_attachments(id,campaign_id,filename,content_type,content,size) VALUES ($1,$2,$3,$4,$5,$6)',
+     [attachmentId,campaign.id,file.filename,file.contentType,file.content,file.content.length]);
+    await audit(query,{actor:who.actor,action:'attachment-add',mailbox:campaign.mailbox,campaignId:campaign.id,detail:{filename:file.filename,size:file.content.length},now:now()});
+    return {id:attachmentId};
+   });
+  },
+  async 'attachment-remove'(who,input) {
+   return database().tx(async query=>{
+    const campaign=await campaignFor(query,who,input.id,{lock:true});draftOnly(campaign);
+    const removed=await query('DELETE FROM a2z_private.campaign_attachments WHERE campaign_id=$1 AND id=$2 RETURNING filename',[campaign.id,id(input.attachment,'attachment')]);
+    if (!removed.rowCount) throw new CampaignError('That attachment was not found.',404);
+    await audit(query,{actor:who.actor,action:'attachment-remove',mailbox:campaign.mailbox,campaignId:campaign.id,detail:{filename:removed.rows[0].filename},now:now()});
+    return {ok:true};
    });
   },
   async 'delete-draft'(who,input) {
@@ -273,7 +297,7 @@ export function createCampaignService(env,{pool,db,directory,makeMailbox=createI
    const choices=await templateChoices(query,campaign.templates,{activeOnly:false}),template=choices[Number.isInteger(input.template)?input.template:0]||choices[0];
    const {rows:[contact]}=await query('SELECT * FROM a2z_private.campaign_recipients WHERE campaign_id=$1 ORDER BY position LIMIT 1',[campaign.id]);
    const message=buildMessage({id:randomUUID(),mailbox:box.email,senderName:box.sender_name,replyTo:box.reply_to,to,rendered:renderTemplate(template,contact||{},box.sender_name),
-    business:settings.business_name,address:settings.mailing_address,unsubscribeUrl:unsubscribeBase(env)+'/unsubscribe/test',test:true});
+    business:settings.business_name,address:settings.mailing_address,unsubscribeUrl:unsubscribeBase(env)+'/unsubscribe/test',attachments:await attachmentFiles(query,campaign.id),test:true});
    const password=await campaignPassword(env,directory,box.email);
    if (!password) throw new CampaignError('Save this mailbox password in Admin console > Team first.',409);
    await tx(async inner=>{
@@ -558,7 +582,7 @@ export function createCampaignService(env,{pool,db,directory,makeMailbox=createI
     if (op==='access') return {status:200,body:{ready:false,canManage:false,admin:false,senior:false,reason:error?.code==='42P01'?'migration':'database'}};
     if (error instanceof CampaignError) return {status:error.status,body:{error:error.message}};
     if (error instanceof TypeError) return {status:400,body:{error:error.message}};
-    if (error?.code==='42P01') return {status:503,body:{error:'Email campaigns are not set up yet. Apply db/006_email_campaigns.sql and db/007_campaign_templates.sql.'}};
+    if (error?.code==='42P01') return {status:503,body:{error:'Email campaigns are not set up yet. Apply db/006_email_campaigns.sql, db/007_campaign_templates.sql and db/008_campaign_attachments.sql.'}};
     console.warn('[Campaigns] Request failed',{op,code:error?.code||error?.name});
     return {status:502,body:{error:'The campaign request could not finish. Try again.'}};
    }

@@ -231,3 +231,24 @@ test('the hosted endpoint requires a session, same origin and campaign permissio
  assert.equal((await post('campaigns',{op:'overview'},{...auth,'x-a2z-mailbox':senior})).status,403);
  assert.deepEqual(seen,[[member,'overview']],'the signed-in person is checked, not the switched mailbox');
 });
+
+test('campaign files respect mailbox access, limits and launch lock',options,async()=>{
+ const app=await fixture();await app.enable();
+ const id=await app.draft({people:['a@gc.example']});
+ const file={id,filename:'plans.pdf',content:Buffer.from('sample').toString('base64')};
+ assert.equal((await app.call(member,'attachment-add',file)).status,403);
+ const added=await app.ok(manager,'attachment-add',file);
+ const detail=await app.ok(manager,'campaign',{id});
+ assert.equal(detail.campaign.attachments[0].filename,'plans.pdf');
+ assert.equal(detail.campaign.attachments[0].content,undefined);
+ await app.ok(manager,'test',{id,to:senior,confirm:true});
+ assert.equal(app.state.sent.at(-1).attachments[0].content.toString(),'sample');
+ await app.ok(manager,'attachment-remove',{id,attachment:added.id});
+ assert.equal((await app.call(manager,'attachment-remove',{id,attachment:added.id})).status,404);
+ await app.ok(manager,'attachment-add',file);
+ assert.equal((await app.call(manager,'attachment-add',{...file,content:Buffer.alloc(3*1024*1024).toString('base64')})).status,400);
+ await app.launch(id);
+ assert.equal((await app.call(manager,'attachment-add',file)).status,409);
+ await app.work();
+ assert.equal(app.state.sent.at(-1).attachments[0].filename,'plans.pdf');
+});

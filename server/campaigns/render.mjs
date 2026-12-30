@@ -36,7 +36,7 @@ export const wordCount=text=>String(text).trim().split(/\s+/).filter(Boolean).le
 const escape=value=>value.replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 
 // id is fixed per recipient, so a retried or reconciled message always carries the same Message-ID.
-export function buildMessage({id,mailbox,senderName,replyTo,to,rendered,business,address,unsubscribeUrl,test=false}) {
+export function buildMessage({id,mailbox,senderName,replyTo,to,rendered,business,address,unsubscribeUrl,attachments=[],test=false}) {
  if (!/^https:\/\//.test(unsubscribeUrl)) throw new Error('Campaign email needs an HTTPS unsubscribe link.');
  if (!line(address)) throw new Error('Campaign email needs the business mailing address.');
  for (const value of [mailbox,to,replyTo||mailbox]) if (/[\s<>,;:]/.test(value)||!/^[^@]+@[^@]+$/.test(value)) throw new TypeError('Invalid email address in a campaign header.');
@@ -49,7 +49,7 @@ export function buildMessage({id,mailbox,senderName,replyTo,to,rendered,business
   escape(footer)+'<br>'+escape(why)+'<br><a href="'+escape(unsubscribeUrl)+'">Unsubscribe</a></div>';
  return {
   from:name?{name,address:mailbox}:mailbox,to,...(replyTo&&replyTo!==mailbox?{replyTo}:{}),
-  subject:(test?'[Test] ':'')+rendered.subject,text,html,textEncoding:'quoted-printable',
+  subject:(test?'[Test] ':'')+rendered.subject,text,html,attachments,textEncoding:'quoted-printable',
   messageId:'<out-'+id+'@'+mailbox.split('@')[1]+'>',
   headers:{'List-Unsubscribe':'<'+unsubscribeUrl+'>','List-Unsubscribe-Post':'List-Unsubscribe=One-Click'},
   disableFileAccess:true,disableUrlAccess:true,

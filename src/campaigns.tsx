@@ -141,6 +141,20 @@ function Builder({draftId,overview,request,lookup,account,onSaved,onLaunched,onD
    setFile({name:input.name,csv,...result});setMapping(result.mapping);
   });
  }
+ async function addAttachment(file:File) {
+  await run(async()=>{
+   if (file.size>3*1024*1024||!file.size) throw new Error('Choose a nonempty file of up to 3 MB.');
+   const files=detail?.campaign?.attachments||[];
+   if (files.length>=5||files.reduce((sum:number,item:any)=>sum+item.size,0)+file.size>3*1024*1024) throw new Error('Attach up to 5 files totaling 3 MB.');
+   const content=await new Promise<string>((resolve,reject)=>{
+    const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(new Error('Could not read the file.'));reader.readAsDataURL(file);
+   });
+   const saved=await save();await request('attachment-add',{id:saved,filename:file.name,content});await refresh(saved);setLaunchOk(false);setTestOk(false);
+  });
+ }
+ async function removeAttachment(attachment:string) {
+  await run(async()=>{await request('attachment-remove',{id,attachment});await refresh(id);setLaunchOk(false);setTestOk(false);});
+ }
  const picked=(template:Template)=>form.templates.find(item=>item.id===template.id);
  function choose(template:Template) {
   const templates=picked(template)?form.templates.filter(item=>item.id!==template.id):[...form.templates,{id:template.id,weight:1}];
@@ -176,6 +190,12 @@ function Builder({draftId,overview,request,lookup,account,onSaved,onLaunched,onD
    <button type="button" className="send" disabled={busy||!total} onClick={()=>void go(2)}>Next: message</button>
   </>}
   {step===2&&<>
+   <Panel title="Attachments">
+    <p>These files go to every recipient and are included in test emails.</p>
+    <label>Add a file<input type="file" disabled={busy||(detail?.campaign?.attachments?.length||0)>=5} accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.png,.jpg,.jpeg,.zip" onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file) void addAttachment(file);}}/></label>
+    <small>Up to 5 files, 3 MB combined. PDF, Office, text, CSV, PNG, JPEG or ZIP.</small>
+    <ul className="campaign-list">{(detail?.campaign?.attachments||[]).map((file:any)=><li key={file.id} className="campaign-actions"><span>{file.filename} · {Math.ceil(file.size/1024)} KB</span><button type="button" className="project-tag" disabled={busy} onClick={()=>void removeAttachment(file.id)}>Remove</button></li>)}</ul>
+   </Panel>
    <div className="campaign-grid"><label>Show templates for<select value={category} onChange={event=>setCategory(event.target.value)}><option value="">All categories</option>{categories.map(item=><option key={item}>{item}</option>)}</select></label>
     {form.templates.length>1&&<label>Rotation<select value={form.rotation} onChange={event=>set({rotation:event.target.value})}><option value="round_robin">Take turns</option><option value="random">Random A/B split</option><option value="weighted">Weighted split</option></select></label>}</div>
    <p>{form.templates.length?form.templates.length+(form.templates.length===1?' template chosen.':' templates chosen. Each person gets one, and it does not change after launch.'):'Choose one template, or several to compare.'}</p>
@@ -203,6 +223,7 @@ function Builder({draftId,overview,request,lookup,account,onSaved,onLaunched,onD
    {blockers.map(text=><p key={text} role="alert">{text}</p>)}
    <Panel title="Message preview">{preview.messages.map((item:any,index:number)=><article key={index} className="campaign-message"><small>{item.template} · to {item.to}</small><p><b>{item.subject}</b></p><p className="campaign-body">{item.body}</p></article>)}
     <small>Your sender name, business name, mailing address and an unsubscribe link are added below each message.</small></Panel>
+   <Panel title="Attachments">{(detail?.campaign?.attachments||[]).length?<ul>{detail.campaign.attachments.map((file:any)=><li key={file.id}>{file.filename}</li>)}</ul>:<p>No attachments.</p>}</Panel>
    <Panel title="Send a test"><label>Send the test to an A2Z mailbox<input type="email" value={testTo} onChange={event=>setTestTo(event.target.value)}/></label>
     <label className="campaign-check"><input type="checkbox" checked={testOk} onChange={event=>setTestOk(event.target.checked)}/> Send one real test email to this address</label>
     <button type="button" className="project-tag" disabled={busy||!testOk||!testTo} onClick={()=>void run(async()=>{await request('test',{id,to:testTo,confirm:true});setTestOk(false);setNote('Test email sent to '+testTo+'.');})}>Send test email</button></Panel>

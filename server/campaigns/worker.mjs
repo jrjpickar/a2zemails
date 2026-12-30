@@ -1,3 +1,4 @@
+import {attachmentFiles} from './attachments.mjs';
 import {randomUUID} from 'node:crypto';
 import {getStore} from '@netlify/blobs';
 import nodemailer from 'nodemailer';
@@ -113,7 +114,7 @@ export async function sendDue(db,{email,mailbox,transport,base,owner=randomUUID(
   let message;
   try {
    message=buildMessage({id:recipient.id,mailbox:email,senderName:box.sender_name,replyTo:campaign.reply_to,to:recipient.email,rendered:renderTemplate(template,recipient,box.sender_name),
-    business:settings.business_name,address:settings.mailing_address,unsubscribeUrl:base+'/unsubscribe/'+recipient.unsubscribe_token});
+    business:settings.business_name,address:settings.mailing_address,unsubscribeUrl:base+'/unsubscribe/'+recipient.unsubscribe_token,attachments:await attachmentFiles(db.query,campaign.id)});
   } catch(error) {
    // A message that cannot be built is a setup problem. The recipient goes back through lease recovery.
    await pauseCampaigns(db.query,{campaignId:campaign.id,reason:'A message could not be built: '+error.message,now:now()});

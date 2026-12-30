@@ -35,6 +35,7 @@ export async function openDatabase() {
   shared||=new pg.Pool({connectionString:realPostgres,max:8,allowExitOnIdle:true});
   await shared.query('DROP SCHEMA IF EXISTS a2z_private CASCADE');
   await applyMigration({exec:sql=>shared.query(sql)},'006_email_campaigns.sql');
+  await applyMigration({exec:sql=>shared.query(sql)},'008_campaign_attachments.sql');
   shared.exec=sql=>shared.query(sql);
   return shared;
  }
@@ -42,6 +43,7 @@ export async function openDatabase() {
   const {PGlite}=await import(pathToFileURL(engine+'/dist/index.js'));
   shared=new PGlite();
   await applyMigration(shared,'006_email_campaigns.sql');
+  await applyMigration(shared,'008_campaign_attachments.sql');
  }
  const {rows}=await shared.query("SELECT tablename FROM pg_tables WHERE schemaname='a2z_private'");
  await shared.exec('TRUNCATE '+rows.map(row=>'a2z_private.'+row.tablename).join(',')+'; INSERT INTO a2z_private.campaign_settings(id) VALUES (1)');

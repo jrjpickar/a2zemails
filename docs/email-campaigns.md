@@ -6,7 +6,7 @@ Bulk email from approved A2Z mailboxes, inside the inbox. It uses the existing s
 
 Sending stays off until the last two steps.
 
-1. Apply `db/006_email_campaigns.sql`, then `db/007_campaign_templates.sql`, to the database in `MAIL_INDEX_DATABASE_URL`. Use the owner role. Both files are safe to run again.
+1. Apply `db/006_email_campaigns.sql`, then `db/007_campaign_templates.sql` and `db/008_campaign_attachments.sql`, to the database in `MAIL_INDEX_DATABASE_URL`. Use the owner role. Both files are safe to run again.
 2. Deploy the site. `campaign-worker-scheduled` runs every 5 minutes and starts `campaign-worker-background`.
 3. Open `https://<site>/unsubscribe/health`. It must answer `ok`.
 4. In IONOS and DNS, check SPF, DKIM and DMARC for the sending domain. The app only reads these records.
@@ -80,3 +80,7 @@ A2Z_PGLITE_PATH=/path/to/@electric-sql/pglite node --test test/campaign-*.test.m
 ```
 
 Set `A2Z_TEST_PG_URL` to a throwaway PostgreSQL database on this computer to test with real row locks. Its `a2z_private` schema is dropped. Run one test file at a time per database. The tests use a fake mailbox and a fake SMTP transport.
+
+## Campaign attachments
+
+Apply `db/008_campaign_attachments.sql` after migration 006 before using this version. Files are stored in the private database and are available only through authorized campaign access. In the Message step, add or remove up to five files totaling 3 MB. Supported extensions are PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, TXT, CSV, PNG, JPEG and ZIP. Every recipient and test email receives the same files. Attachments are locked when the campaign launches. Check the test email and your mail provider's attachment policies before launch.
