@@ -13,6 +13,9 @@ import {useItbMailboxes,ItbMailboxLabel} from './itb-mailboxes';
 import {RichMail,type MailBody} from './rich-mail';
 import {uploadLargeFile,LARGE_UPLOAD_LIMIT,type LargeFile} from './large-upload';
 import {DeskOpportunities,type Opportunity} from './desk-opportunities';
+import {ProposalFollowUpControls,ProposalScheduleManager,ProposalTemplateAdmin,type Proposal,type FollowUps} from './proposal-follow-ups';
+import {ProposalFollowUpReview} from './proposal-follow-up-review';
+import {normalizeFollowUps} from './proposal-follow-up-templates.mjs';
 import {createLeadDownload} from './lead-file-download';
 import {AttachmentPreview,type AttachmentSource,type MailAttachment,type ForwardedAttachment} from './attachment-preview';
 import {useComposePosition} from './compose-position';
@@ -41,12 +44,12 @@ const temperatures=[['cold','Cold'],['warm','Warm'],['hot','Hot'],['vip','VIP']]
 type Temperature=typeof temperatures[number][0];
 type SearchCursor={path:string;before:number|null;generation:string|null};
 type Delivery={status:string;recipients:{address:string;action:string;status?:string;detail?:string;at?:string}[];updatedAt:string|null};
-type SendReceipt={subject:string;to:string[];accepted:string[];rejected:string[];sentSaved:boolean;live:boolean;id:string;thread:boolean;desk?:{status:'moved'|'unchanged'|'failed';error?:string}};
+type SendReceipt={subject:string;to:string[];accepted:string[];rejected:string[];sentSaved:boolean;live:boolean;id:string;thread:boolean;followUps?:{status:'enrolled'|'failed';id?:string;error?:string};desk?:{status:'moved'|'unchanged'|'failed';error?:string}};
 type Message={id:string;older?:boolean;delivery?:Delivery;temperature?:Temperature;thread:string;name:string;company:string;subject:string;date:string;body:string;sentSignatureImage?:string;needsBody?:boolean;files:string[];attachments?:MailAttachment[];due?:string;from:string;to:string;cc:string;bcc?:string;category:string;project:string;folder:string;unread:boolean;star:boolean;previousFolder?:string;headers:{messageId:string;references:string[]}};
 type Upload={name:string;data:string;size?:number};
 type StagedUpload={id:string;name:string;size:number};
 type SavedDraft={id:string;to:string;subject:string;updatedAt:string};
-type Draft={forwardedMessage?:{messageId:string;text:string};id:string;to:string;cc:string;bcc?:string;subject:string;body:string;files:string[];thread?:string;parent?:Pick<Message,'project'|'headers'>;identity:string;includeSignature?:boolean;attachments?:Upload[];stagedAttachments?:StagedUpload[];forwardedAttachments?:ForwardedAttachment[];largeFiles?:LargeFile[]};
+type Draft={forwardedMessage?:{messageId:string;text:string};id:string;to:string;cc:string;bcc?:string;subject:string;body:string;files:string[];thread?:string;parent?:Pick<Message,'project'|'headers'>;identity:string;includeSignature?:boolean;proposal?:Proposal;followUps?:FollowUps;attachments?:Upload[];stagedAttachments?:StagedUpload[];forwardedAttachments?:ForwardedAttachment[];largeFiles?:LargeFile[]};
 function draftHasContent(draft:Draft) {
  return Boolean(draft.to||draft.cc||draft.bcc||draft.subject||draft.body||draft.files.length||
   draft.attachments?.length||draft.stagedAttachments?.length||draft.forwardedAttachments?.length||draft.largeFiles?.length);
@@ -142,7 +145,7 @@ const sampleOpportunity:Opportunity={
 
 function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveToken?:string;onSignOut?:(error?:unknown)=>Promise<void>;largeUploads?:boolean;contactLookup?:boolean}){
  const [knownContacts,setKnownContacts]=useState<Contact[]>([]);
- const [mailFeatures,setMailFeatures]=useState({askAi:false,temperatureFolders:false,temperatureUnavailable:false});
+ const [mailFeatures,setMailFeatures]=useState({askAi:false,temperatureFolders:false,temperatureUnavailable:false,proposalFollowUps:false});
  const [profile,setProfile]=useState<Profile|null>(null);
  const [sendReceipt,setSendReceipt]=useState<SendReceipt|null>(null);
  const [aiWriting,setAiWriting]=useState('');
@@ -151,8 +154,10 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
  const [aiWriteOpen,setAiWriteOpen]=useState(false);
  const [smartReplies,setSmartReplies]=useState<{id:string;replies:string[]}|null>(null);
  const [smartBusy,setSmartBusy]=useState(false);
- useEffect(()=>{if(!sendReceipt||sendReceipt.rejected.length||sendReceipt.desk?.status==='failed')return;const timer=window.setTimeout(()=>setSendReceipt(null),9000);return()=>window.clearTimeout(timer);},[sendReceipt]);
+ useEffect(()=>{if(!sendReceipt||sendReceipt.rejected.length||sendReceipt.desk?.status==='failed'||sendReceipt.followUps?.status==='failed')return;const timer=window.setTimeout(()=>setSendReceipt(null),9000);return()=>window.clearTimeout(timer);},[sendReceipt]);
  const [teamOpen,setTeamOpen]=useState(false);
+ const [proposalPanel,setProposalPanel]=useState<'schedules'|'review'|'templates'|null>(null);
+ const [proposalScheduleId,setProposalScheduleId]=useState<string|undefined>();
  const [olderCursors,setOlderCursors]=useState<Record<string,OlderCursor|null>>({});
  const [olderBusy,setOlderBusy]=useState(false);
  const [leadFor,setLeadFor]=useState<Message>();
@@ -277,7 +282,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
    setMailboxIssue('');
   }
   try {
-   const data:{email:string;mail:Message[];contacts?:Contact[];folders?:string[];askAi?:boolean;temperatureFolders?:boolean;temperatureUnavailable?:boolean;profile?:Profile;unavailableFolders?:string[]}
+   const data:{email:string;mail:Message[];contacts?:Contact[];folders?:string[];askAi?:boolean;temperatureFolders?:boolean;temperatureUnavailable?:boolean;proposalFollowUps?:boolean;profile?:Profile;unavailableFolders?:string[]}
     =await liveRequest(hosted?(folder==='Inbox'?'mail-inbox':'mail-folder'):'mail',hosted&&folder!=='Inbox'?{folder}:undefined,hosted?AbortSignal.timeout(26000):undefined);
    if (revision!==mailboxRevision.current) return;
    if (!Array.isArray(data.mail)||typeof data.email!=='string') throw new Error('The mailbox service returned an incomplete response.');
@@ -290,7 +295,7 @@ function App({liveToken,onSignOut,largeUploads=false,contactLookup=false}:{liveT
     setKnownContacts(data.contacts||[]);
     setMailFolders((data.folders||[]).filter(folder=>!groups[1].links.some(([name])=>name===folder)).sort());
    }
-   if (!hosted||folder==='Inbox') setMailFeatures({askAi:!!data.askAi,temperatureFolders:!!data.temperatureFolders,temperatureUnavailable:!!data.temperatureUnavailable});
+   if (!hosted||folder==='Inbox') setMailFeatures({askAi:!!data.askAi,temperatureFolders:!!data.temperatureFolders,temperatureUnavailable:!!data.temperatureUnavailable,proposalFollowUps:!!data.proposalFollowUps});
    setAccount(data.email);
    if (data.profile) setProfile({name:data.profile.name,admin:!!data.profile.admin,role:data.profile.role,actor:data.profile.actor});
    const fetched=new Set(data.mail.map(message=>message.id));
@@ -535,11 +540,11 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   catch {setPromptText(true);}
  }
  // Opens an email cited by Ask AI, even if it is older than the loaded window.
- function openSource(source:AskSource) {
+ function openSource(source:Omit<AskSource,'ref'>&{messageId?:string}) {
   if (!mail.some(item=>item.id===source.id)) {
-   const stub:Message={id:source.id,thread:source.id,name:source.fromName||source.from,company:'',subject:source.subject,date:source.date||new Date().toISOString(),
+   const stub:Message={id:source.id,thread:source.messageId||source.id,name:source.fromName||source.from,company:'',subject:source.subject,date:source.date||new Date().toISOString(),
     body:source.excerpt||'',needsBody:true,files:[],from:source.from,to:'',cc:'',category:'General',project:'',folder:source.folder,unread:false,star:false,older:true,
-    headers:{messageId:'',references:[]}};
+    headers:{messageId:source.messageId||'',references:[]}};
    setState(previous=>({...previous,mail:[...previous.mail,stub]}));
   }
   const standard=groups[1].links.some(([name])=>name===source.folder);
@@ -787,6 +792,21 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   finally {exportRunning.current=false;exportParts.current=null;setExportPause(false);setExportCount(null);}
  }
  const currentRow=row&&list.some(m=>m.id===row.id)?row:undefined;
+ const originalProposalId=currentRow?.folder==='Sent'?currentRow.headers.messageId:'';
+ const [currentSchedule,setCurrentSchedule]=useState<{id:string;messageId:string;status:string}|null>(null);
+ useEffect(()=>{
+  if (!hosted||!liveToken||!originalProposalId||proposalPanel) return;
+  const controller=new AbortController();
+  void liveRequest('proposal-follow-up-schedules&messageId='+encodeURIComponent(originalProposalId),undefined,controller.signal)
+   .then(({items})=>{if(!controller.signal.aborted)setCurrentSchedule(items[0]||null);})
+   .catch(()=>{if(!controller.signal.aborted)setCurrentSchedule(null);});
+  return ()=>controller.abort();
+ },[account,hosted,liveToken,originalProposalId,proposalPanel]);
+ function openProposalSchedule(id?:string) {
+  setProposalScheduleId(id);
+  setProposalPanel('schedules');
+  setSide(false);
+ }
  const related=currentRow?threadFor(mail,currentRow) as Message[]:[];
  const newest=related.filter(m=>m.id!==currentRow?.id);
  const [bodies,setBodies]=useState<Record<string,MailBody|{error:string}>>({});
@@ -1159,6 +1179,13 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   e.preventDefault();if(!draft||sendingRef.current||writing.current)return;
   const recipients=[draft.to,draft.cc,draft.bcc||''].flatMap(value=>value.split(/[,;]/)).map(value=>value.trim()).filter(Boolean);
   if(!recipients.length||recipients.length>50||recipients.some(s=>!/^\S+@[^@\s]+\.[^@\s]+$/.test(s))||!draft.subject.trim()||(!draft.body.trim()&&!draft.largeFiles?.length)){setToast('Enter valid recipients, a subject, and a message.');return}
+  if(draft.followUps?.enabled) {
+   if(!mailFeatures.proposalFollowUps){setToast('Proposal follow-ups are currently disabled. Turn them off before sending.');return;}
+   try {normalizeFollowUps(draft.followUps);}catch(error){setToast(error instanceof Error?error.message:'Review follow-ups before sending.');return;}
+   if(draft.to.trim().toLowerCase()!==draft.proposal?.gcEmail||draft.cc.trim()||draft.bcc?.trim()){
+    setToast('Follow-ups require the original Desk GC as the only recipient.');return;
+   }
+  }
   const id='out-'+draft.id;
   const body=appendSignature(draft.body,draftSignature(draft));
   const sentSignatureImage=draft.includeSignature===false?undefined:state.signatureImages?.[draft.identity];
@@ -1169,18 +1196,20 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   let accepted:string[]=[];
   let draftCleanupFailed=false;
   let desk:SendReceipt['desk'];
+  let followUps:SendReceipt['followUps'];
   if(liveToken){
    sendingRef.current=true;
    setSending(true);
    try {
     await autoSave.current;
-    const result=await liveRequest('send',{to:draft.to,cc:draft.cc,bcc:draft.bcc,subject:draft.subject,body,references,id,forwardedMessage:draft.forwardedMessage&&draft.body.endsWith(draft.forwardedMessage.text)?draft.forwardedMessage:undefined,attachments:draft.attachments,stagedAttachments:draft.stagedAttachments,forwardedAttachments:draft.forwardedAttachments,largeFiles:draft.largeFiles,signatureImage:sentSignatureImage,savedDraft:hosted});
+    const result=await liveRequest('send',{to:draft.to,cc:draft.cc,bcc:draft.bcc,subject:draft.subject,body,references,id,forwardedMessage:draft.forwardedMessage&&draft.body.endsWith(draft.forwardedMessage.text)?draft.forwardedMessage:undefined,attachments:draft.attachments,stagedAttachments:draft.stagedAttachments,forwardedAttachments:draft.forwardedAttachments,largeFiles:draft.largeFiles,signatureImage:sentSignatureImage,savedDraft:hosted,followUps:draft.followUps});
     messageId=result.messageId;
     rejected=result.rejected;
     accepted=result.accepted||[];
     sentSaved=result.sentSaved;
     draftCleanupFailed=result.draftCleanupFailed===true;
     desk=result.desk;
+    followUps=result.followUps;
    } catch(error){
     setToast(error instanceof Error?error.message:'IONOS could not send this message.');
     return;
@@ -1197,7 +1226,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   }
   setState(s=>({...s,mail:[m,...s.mail],drafts:s.drafts.filter(d=>d.id!==draft.id)}));setCompose(null);
   if (draftCleanupFailed) setToast('Message sent. Remove the saved draft manually.');
-  setSendReceipt({subject:draft.subject,to:recipients,accepted:liveToken?accepted:recipients,rejected,sentSaved:liveToken?sentSaved:true,live:Boolean(liveToken),id,thread:Boolean(draft.thread),desk});
+  setSendReceipt({subject:draft.subject,to:recipients,accepted:liveToken?accepted:recipients,rejected,sentSaved:liveToken?sentSaved:true,live:Boolean(liveToken),id,thread:Boolean(draft.thread),desk,followUps});
   if(!draft.thread){go('Sent');setSelected(id);setMobileRead(true)}
   // Swap the local copy for the IONOS Sent copy so its attachments can be opened.
   if (liveToken&&sentSaved) window.setTimeout(()=>{void (refreshing.current||Promise.resolve()).then(()=>refreshMailbox('Sent'));},2500);
@@ -1343,7 +1372,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
  <aside className="sidebar">
  <div className="brand"><div className="mark">A<span>2</span>Z</div><div><strong>A2Z Construction</strong><small>OPERATIONS MAIL</small></div></div>
  <button className="compose" disabled={!!liveToken&&!account} onClick={()=>start()}><Plus size={19}/> Compose <kbd>C</kbd></button>
- <div className="nav">{groups.map(g=><section key={g.label}><h2>{g.label}</h2>{g.links.map(([label,Icon])=><button key={label} className={nav===label&&!query?'active':''} onClick={()=>go(label)}><Icon size={16}/><span>{label}</span>{label!=='Drafts'&&label!=='Command Center'&&label!=='Trash'&&label!=='Spam'&&unreadCounts[label]>0&&<b>{unreadCounts[label]}</b>}{label==='Drafts'&&draftList.length>0&&<b>{draftList.length}</b>}</button>)}{g.label==='WORKSPACE'&&campaigns.canManage&&<button className={nav==='Campaigns'&&!query?'active':''} onClick={()=>go('Campaigns')}><Megaphone size={16}/><span>Campaigns</span></button>}</section>)}
+ <div className="nav">{groups.map(g=><section key={g.label}><h2>{g.label}</h2>{g.links.map(([label,Icon])=><button key={label} className={nav===label&&!query?'active':''} onClick={()=>go(label)}><Icon size={16}/><span>{label}</span>{label!=='Drafts'&&label!=='Command Center'&&label!=='Trash'&&label!=='Spam'&&unreadCounts[label]>0&&<b>{unreadCounts[label]}</b>}{label==='Drafts'&&draftList.length>0&&<b>{draftList.length}</b>}</button>)}{g.label==='MAILBOX'&&hosted&&profile?.role==='admin'&&<button type="button" onClick={()=>{setProposalPanel('templates');setSide(false);}}><Settings2 size={16}/><span>Proposal templates</span></button>}{g.label==='MAILBOX'&&hosted&&<button type="button" onClick={()=>openProposalSchedule()}><Clock3 size={16}/><span>Proposal schedules</span></button>}{g.label==='MAILBOX'&&hosted&&<button type="button" onClick={()=>{setProposalPanel('review');setSide(false);}}><ClipboardList size={16}/><span>Older proposals</span></button>}{g.label==='WORKSPACE'&&campaigns.canManage&&<button className={nav==='Campaigns'&&!query?'active':''} onClick={()=>go('Campaigns')}><Megaphone size={16}/><span>Campaigns</span></button>}</section>)}
  {mailFeatures.temperatureFolders&&<section><h2>CONTACT TEMPERATURE</h2>{mailFeatures.temperatureUnavailable&&<small className="temperature-unavailable" role="status">HighLevel unavailable. Refresh to retry.</small>}{temperatures.map(([value,label])=>{
   const key=temperaturePrefix+value;
   const count=inbox.filter(message=>message.temperature===value&&message.unread).length;
@@ -1446,7 +1475,7 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
  <footer className="list-footer">{nav==='Drafts'&&!query?draftList.length+' drafts':list.length+' messages'} <span>•</span> {liveToken?connection:'Local sandbox'}</footer>
  </section>
  <section className="reader">{currentRow?<><div className="reader-tools"><button className="icon back" title="Back to messages" onClick={()=>setMobileRead(false)}><ChevronLeft size={19}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Archive" onClick={()=>move([currentRow.id],'Archive')}><Archive size={18}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title={currentRow.folder==='Trash'?'Delete forever':'Move to Trash'} onClick={()=>currentRow.folder==='Trash'?setDeleteTarget(currentRow):void move([currentRow.id],'Trash')}><Trash2 size={18}/></button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title={currentRow.unread?'Mark read':'Mark unread'} onClick={()=>change([currentRow.id],{unread:!currentRow.unread})}>{currentRow.unread?<MailOpen size={18}/>:<Mail size={18}/>}</button><button className="icon" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Move message" onClick={()=>setMenu(menu==='move'?'':'move')}><MoreHorizontal size={20}/></button>{currentRow.folder==='Spam'&&<button className="project-tag not-spam" disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Not spam: move to Inbox" onClick={()=>void move([currentRow.id],'Inbox',{notSpam:true})}><ShieldCheck size={14}/> Not spam</button>}{currentRow.folder!=='Inbox'&&currentRow.folder!=='Sent'&&currentRow.folder!=='Spam'&&<button className="icon" title="Restore message" onClick={()=>move([currentRow.id],currentRow.previousFolder==='Sent'?'Sent':'Inbox')}><RotateCcw size={17}/></button>}{menu==='move'&&<div className="popover move">{['Inbox','Sent','Archive','Trash','Spam'].filter(f=>f!==currentRow.folder).map(f=><button key={f} onClick={()=>move([currentRow.id],f)}>Move to {f}</button>)}</div>}<span className="tool-space"/><span className="position">{list.findIndex(m=>m.id===currentRow.id)+1} of {list.length}</span><button className="icon next" title="Previous message" disabled={list[0]===currentRow} onClick={()=>{const p=list[list.indexOf(currentRow)-1];if(p)open(p)}}><ChevronLeft size={18}/></button><button className="icon next next-right" title="Next message" disabled={list.at(-1)===currentRow} onClick={()=>{const p=list[list.indexOf(currentRow)+1];if(p)open(p)}}><ChevronLeft size={18}/></button></div>
- <div className="reader-scroll"><div className="reader-content"><div className="subject-line"><h2>{currentRow.subject}</h2>{currentRow.category==='Bid Invitations'&&<ItbMailboxLabel mailboxes={itbMailboxes[currentRow.id]||[]}/>}<button className={'star '+(currentRow.star?'starred':'')} disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Toggle message star" onClick={()=>change([currentRow.id],{star:!currentRow.star})}><Star size={20}/></button></div><div className="reader-tags">{newLeadLink(currentRow)}{tag(currentRow)}{(()=>{const reply=campaignReply(currentRow);return reply&&<><span className="tag gold" title={'Reply to a campaign from '+reply.mailbox}>Campaign: {reply.campaign}</span><select className="campaign-reply-select" aria-label="Campaign reply type" value={reply.classification} onChange={event=>void classifyReply(reply,event.target.value,currentRow)}>{replyTypes.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></>;})()}{currentRow.folder==='Sent'&&liveToken&&<span className={'tag delivery '+(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(currentRow.delivery)}>{(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[0]}{currentRow.delivery?.recipients.some(item=>item.action==='failed')&&': '+currentRow.delivery.recipients.filter(item=>item.action==='failed').map(item=>item.address||'see bounce in Inbox').join(', ')}</span>}{project&&<button className="project-tag" onClick={()=>{go('Active Projects');setProjectFilter(project.id)}}><FolderKanban size={13}/>{project.name}</button>}</div>
+ <div className="reader-scroll"><div className="reader-content"><div className="subject-line"><h2>{currentRow.subject}</h2>{currentRow.category==='Bid Invitations'&&<ItbMailboxLabel mailboxes={itbMailboxes[currentRow.id]||[]}/>}<button className={'star '+(currentRow.star?'starred':'')} disabled={!!liveToken&&currentRow.id.startsWith('out-')} title="Toggle message star" onClick={()=>change([currentRow.id],{star:!currentRow.star})}><Star size={20}/></button></div><div className="reader-tags">{newLeadLink(currentRow)}{tag(currentRow)}{currentSchedule&&currentSchedule.messageId===originalProposalId&&<button type="button" className="project-tag" onClick={()=>openProposalSchedule(currentSchedule.id)}><Clock3 size={13}/> Follow-ups · {currentSchedule.status}</button>}{(()=>{const reply=campaignReply(currentRow);return reply&&<><span className="tag gold" title={'Reply to a campaign from '+reply.mailbox}>Campaign: {reply.campaign}</span><select className="campaign-reply-select" aria-label="Campaign reply type" value={reply.classification} onChange={event=>void classifyReply(reply,event.target.value,currentRow)}>{replyTypes.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></>;})()}{currentRow.folder==='Sent'&&liveToken&&<span className={'tag delivery '+(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[1]} title={deliveryTitle(currentRow.delivery)}>{(deliveryLabels[currentRow.delivery?.status||'sent']||deliveryLabels.sent)[0]}{currentRow.delivery?.recipients.some(item=>item.action==='failed')&&': '+currentRow.delivery.recipients.filter(item=>item.action==='failed').map(item=>item.address||'see bounce in Inbox').join(', ')}</span>}{project&&<button className="project-tag" onClick={()=>{go('Active Projects');setProjectFilter(project.id)}}><FolderKanban size={13}/>{project.name}</button>}</div>
  <div className="sender"><span className="avatar sand">{initials(currentRow.name)}</span><div><b>{currentRow.name}</b><span className="from"> &lt;{currentRow.from}&gt;</span><small>To: {currentRow.to}{currentRow.cc&&' · Cc: '+currentRow.cc}{currentRow.folder==='Sent'&&currentRow.bcc&&' · Bcc: '+currentRow.bcc}</small></div><MessageTimestamp value={currentRow.date}/></div>
    <DeskOpportunities key={JSON.stringify([account,currentRow.id,deskQuery])} query={deskQuery} lookup={deskLookup}
     sample={!liveToken&&currentRow.project==='P-241'?[sampleOpportunity]:undefined}/>
@@ -1481,7 +1510,12 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
   const form=event.currentTarget;
   // Defer one tick so a recipient typed into To/Cc is committed before sending.
   window.setTimeout(()=>form.requestSubmit(),0);
- }}><header className="compose-titlebar" onPointerDown={composeWindow.begin} onPointerMove={composeWindow.move} onPointerUp={composeWindow.end} onLostPointerCapture={composeWindow.end} onDoubleClick={event=>{if(!(event.target as HTMLElement).closest("button"))composeWindow.reset()}}><b>New message</b><button type="button" className="icon" title="Save and close draft" disabled={sending||saving} onClick={closeDraft}><X size={19}/></button></header><label>From<select value={draft.identity} onChange={e=>edit({identity:e.target.value})}>{senderIdentities.map(i=><option key={i}>{i}</option>)}</select></label><RecipientInput label="To" autoFocus value={draft.to} onChange={to=>edit({to})} contacts={contacts} lookup={contactLookup?lookupContacts:undefined}/><RecipientInput label="Cc" value={draft.cc} onChange={cc=>edit({cc})} contacts={contacts}/><RecipientInput label="Bcc" value={draft.bcc||''} onChange={bcc=>edit({bcc})} contacts={contacts}/><label>Subject<input value={draft.subject} onChange={e=>edit({subject:e.target.value})}/></label>{liveToken&&mailFeatures.askAi&&<div className="ai-write-bar">
+ }}><header className="compose-titlebar" onPointerDown={composeWindow.begin} onPointerMove={composeWindow.move} onPointerUp={composeWindow.end} onLostPointerCapture={composeWindow.end} onDoubleClick={event=>{if(!(event.target as HTMLElement).closest("button"))composeWindow.reset()}}><b>New message</b><button type="button" className="icon" title="Save and close draft" disabled={sending||saving} onClick={closeDraft}><X size={19}/></button></header><label>From<select value={draft.identity} onChange={e=>edit({identity:e.target.value})}>{senderIdentities.map(i=><option key={i}>{i}</option>)}</select></label><RecipientInput label="To" autoFocus value={draft.to} onChange={to=>edit({to})} contacts={contacts} lookup={contactLookup?lookupContacts:undefined}/><RecipientInput label="Cc" value={draft.cc} onChange={cc=>edit({cc})} contacts={contacts}/><RecipientInput label="Bcc" value={draft.bcc||''} onChange={bcc=>edit({bcc})} contacts={contacts}/><label>Subject<input value={draft.subject} onChange={e=>edit({subject:e.target.value})}/></label>
+ {draft.proposal&&hosted&&(mailFeatures.proposalFollowUps||draft.followUps?.enabled)&&<ProposalFollowUpControls
+  proposal={{...draft.proposal,senderName:profile?.name||draft.identity}} subject={draft.subject} value={draft.followUps}
+  onChange={followUps=>edit({followUps})} request={(action,body)=>liveRequest(action,body)}
+  disabled={saving||sending} available={mailFeatures.proposalFollowUps}/>}
+ {liveToken&&mailFeatures.askAi&&<div className="ai-write-bar">
   <button type="button" className={'ai-write-main'+(aiWriteOpen?' on':'')} disabled={!!aiWriting||sending} onClick={()=>setAiWriteOpen(!aiWriteOpen)}><Sparkles size={14}/> Help me write</button>
   {draft.body.trim()&&[['polish','Polish'],['formalize','Formal'],['casual','Friendlier'],['shorten','Shorter'],['elaborate','Elaborate'],['proofread','Proofread']].map(([mode,label])=>
    <button type="button" key={mode} disabled={!!aiWriting||sending} onClick={()=>void aiWrite(mode)}>{aiWriting===mode?'Working…':label}</button>)}
@@ -1562,10 +1596,19 @@ useEffect(()=>{setAllSelected(false);setMarked([]);cancelExport();},[nav,query,f
    {sendReceipt.live&&<li className={sendReceipt.sentSaved?'':'bad'}>{sendReceipt.sentSaved?<Check size={13}/>:<X size={13}/>} {sendReceipt.sentSaved?'Saved to Sent':'Could not save a copy to Sent'}</li>}
    {sendReceipt.desk?.status==='moved'&&<li><Check size={13}/> Estimating Desk moved to Proposal Sent</li>}
    {sendReceipt.desk?.status==='failed'&&<li className="bad"><X size={13}/> Estimating Desk not moved to Proposal Sent. {sendReceipt.desk.error} Check the job in the Desk.</li>}
+   {sendReceipt.followUps?.status==='enrolled'&&<li><Check size={13}/> Proposal follow-ups scheduled. <button type="button" className="project-tag" onClick={()=>{openProposalSchedule(sendReceipt.followUps?.id);setSendReceipt(null);}}>View schedule</button></li>}
+   {sendReceipt.followUps?.status==='failed'&&<li className="bad"><X size={13}/> Follow-ups were not confirmed. {sendReceipt.followUps.error}</li>}
    {sendReceipt.live&&<li className="muted">Delivery status shows on the message in Sent: Delivered, Delayed or Bounced.</li>}
   </ul>
   {sendReceipt.thread&&<button type="button" className="project-tag" onClick={()=>{go('Sent');setSendReceipt(null);}}>View in Sent</button>}
  </section>}
+ {proposalPanel==='templates'&&<div className="modal-back centered" onClick={()=>setProposalPanel(null)}>
+  <section className="signature-settings admin-console" role="dialog" aria-modal="true" aria-label="Proposal templates" onClick={event=>event.stopPropagation()}>
+   <header><b>Proposal templates</b><button type="button" className="icon" title="Close templates" onClick={()=>setProposalPanel(null)}><X size={19}/></button></header>
+   <ProposalTemplateAdmin request={(action,body)=>liveRequest(action,body)}/>
+  </section></div>}
+ {proposalPanel==='schedules'&&<ProposalScheduleManager initialId={proposalScheduleId} request={(action,body)=>liveRequest(action,body)} onClose={()=>setProposalPanel(null)}/>}
+ {proposalPanel==='review'&&<ProposalFollowUpReview request={(action,body)=>liveRequest(action,body)} onClose={()=>setProposalPanel(null)} onOpenThread={openSource} onOpenDraft={reopenDraft}/>}
  {teamOpen&&liveToken&&<React.Suspense fallback={null}><AdminConsole self={account} request={(path,body)=>liveRequest(path,body)} onClose={()=>setTeamOpen(false)}
   onChanged={()=>void liveRequest('profile').then((data:{profile?:Profile})=>{if(data.profile)setProfile(data.profile)}).catch(()=>{})}/></React.Suspense>}
  {help&&<div className="modal-back centered" onClick={()=>setHelp(false)}><section className="shortcuts" role="dialog" aria-label="Keyboard shortcuts" onClick={e=>e.stopPropagation()}><header><b>Keyboard shortcuts</b><button className="icon" title="Close shortcuts" onClick={()=>setHelp(false)}><X size={19}/></button></header>{[['C','Compose'],['/','Search'],['⌘R','Reply'],['⌘⇧R','Refresh mailbox'],['⌘F','Forward'],['⌘/Ctrl+Enter','Send open draft'],['E','Archive selected message'],['Esc','Close dialog or message'],['?','Show shortcuts']].map(([k,l])=><p key={k}><kbd>{k}</kbd> {l}</p>)}</section></div>}

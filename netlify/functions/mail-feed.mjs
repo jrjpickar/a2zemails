@@ -1,4 +1,5 @@
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash,timingSafeEqual} from 'node:crypto';
+import {proposalProvenance} from '../../server/proposal-provenance.mjs';
 import {getStore} from '@netlify/blobs';
 import {mcpMailboxLogin} from '../../server/mcp-mail-auth.mjs';
 import {teamDirectory} from '../../server/team-directory.mjs';
@@ -87,7 +88,19 @@ export function createMailFeedHandler(env,{
     }))) throw new TypeError('Attach one proposal PDF of 3 MB or less.');
     const deskOpportunityId=proposalDraft?input?.deskOpportunityId??'':'';
     if (typeof deskOpportunityId!=='string'||deskOpportunityId&&!/^[A-Za-z0-9_-]{1,128}$/.test(deskOpportunityId)) throw new TypeError('Invalid Desk opportunity.');
-    const saved=await preferences(email).saveDraft({id,to,cc,bcc,subject,body,attachments},{createOnly:true,deskOpportunityId});
+    let proposal=null;
+    if (proposalDraft && input?.proposal!==undefined) {
+     const secret=env.ESTIMATING_DESK_IMPORT_SECRET?.trim();
+     const digest=value=>createHash('sha256').update(value).digest();
+     if (!secret||secret.length<32||!timingSafeEqual(digest(request.headers.get('x-a2z-desk-secret')||''),digest(secret))) {
+      return json({error:'Desk proposal authentication required.',code:'desk_proposal_auth'},403);
+     }
+     proposal=proposalProvenance(input.proposal);
+     if (proposal.opportunityId!==deskOpportunityId||to.trim().toLowerCase()!==proposal.gcEmail||cc||bcc) {
+      throw new TypeError('The proposal recipient must match the Desk opportunity.');
+     }
+    }
+    const saved=await preferences(email).saveDraft({id,to,cc,bcc,subject,body,attachments},{createOnly:true,deskOpportunityId,proposal});
     return saved?json({id,status:'draft_saved',...(proposalDraft?{attachmentCount:1,mailbox:email}:{})}):json({error:'A different draft already uses that ID.'},409);
    }
    if (drafting) return json({error:'Method not allowed.'},405);

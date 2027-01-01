@@ -50,7 +50,8 @@ export function bidImportSettings(env) {
   return url.protocol==='https:'&&!url.username&&!url.password&&secret?.length>=32?
    {url:url.href,duplicatesUrl:new URL('/.netlify/functions/inbox-lead-duplicates',url).href,
     optionsUrl:new URL('/.netlify/functions/inbox-lead-options',url).href,
-    proposalSentUrl:new URL('/.netlify/functions/inbox-proposal-sent',url).href,secret}:null;
+    proposalSentUrl:new URL('/.netlify/functions/inbox-proposal-sent',url).href,
+    followUpStageUrl:new URL('/.netlify/functions/inbox-follow-up-stage',url).href,secret}:null;
  } catch {return null;}
 }
 
@@ -339,4 +340,22 @@ export async function bookManualLead({email,input,env,store=bidReportStore(),fet
  } catch {
   return {status:502,error:'Booking was not confirmed. Check the Estimating Desk before submitting again.'};
  }
+}
+
+// A fresh Desk check is required before a follow-up can be sent or reviewed.
+export async function checkFollowUpStage({env,fetcher=fetch,proposal,requestedBy=proposal?.requestedBy}) {
+ const settings=bidImportSettings(env), {desk}=bidLeadConfig(env);
+ if (!settings||!desk||!proposal?.opportunityId||!requestedBy) return {status:'hold',reason:'desk_unavailable',authorized:false};
+ try {
+  const response=await fetcher(settings.followUpStageUrl,{method:'POST',redirect:'error',headers:{
+   Authorization:'Bearer '+settings.secret,'Content-Type':'application/json'
+  },signal:AbortSignal.timeout(12000),body:JSON.stringify({locationId:desk.locationId,requestedBy,
+   opportunityId:proposal.opportunityId,gcEmail:proposal.gcEmail})});
+  if (response.status===403) return {status:'hold',reason:'desk_access',authorized:false};
+  if (!response.ok) return {status:'hold',reason:'desk_unavailable',authorized:false};
+  const data=await response.json();
+  if (data?.authorized!==true||!['eligible','stop','hold'].includes(data.status)) return {status:'hold',reason:'desk_unavailable',authorized:false};
+  return {status:data.status,reason:typeof data.reason==='string'?data.reason:'',authorized:true,
+   ...(typeof data.stageName==='string'?{stageName:data.stageName.slice(0,100)}:{})};
+ } catch {return {status:'hold',reason:'desk_unavailable',authorized:false};}
 }
