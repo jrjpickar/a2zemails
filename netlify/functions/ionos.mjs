@@ -1,7 +1,7 @@
 import {createSearchHealth} from '../../server/search-health.mjs';
 import {keywordCategory} from '../../src/model.mjs';
 import {sealBidScan} from '../../server/bid-scan-session.mjs';
-import {bidImportSettings,bidPreview,bookManualLead,findLeadDuplicates,leadFormOptions,markProposalSent,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
+import {checkFollowUpStage,bidImportSettings,bidPreview,bookManualLead,findLeadDuplicates,leadFormOptions,markProposalSent,bookQualifiedBid,currentQualifiedBids,inspectBidEmail,oneEmailBids,qualifiedBids,qualifiedBidCsv} from '../../server/bid-import.mjs';
 import {findItbMailboxBatch} from '../../server/itb-mailboxes.mjs';
 import {dayInCalifornia,readBidReport,readBidScanActivity} from '../../server/bid-leads.mjs';
 import {contactsConfig,searchContacts,searchLeadContacts,mailboxTemperatures,temperatureConfig} from '../../server/ghl-contacts.mjs';
@@ -26,6 +26,12 @@ import {archiveStore,removeIndexedAfterUpdate,syncArchive} from '../../server/ar
 import {searchArchive,buildArchiveSearch} from '../../server/archive-search.mjs';
 import { REQUEST_LIMIT } from '../../server/mail-attachments.mjs';
 import { mailboxPreferences } from '../../server/mail-preferences.mjs';
+import {createFollowUpStore} from '../../server/follow-ups/store.mjs';
+import {originalSendGuard} from '../../server/follow-ups/original-guard.mjs';
+import {proposalFollowUpTemplatesRequest,validateFollowUpSelection} from '../../server/proposal-follow-up-templates.mjs';
+import {proposalFollowUpSchedulesRequest} from '../../server/follow-ups/schedules-api.mjs';
+import {handleProposalFollowUpReview} from '../../server/follow-ups/review.mjs';
+import {smtpOutcome} from '../../server/campaigns/worker.mjs';
 import { createHighLevelLogin } from '../../server/ghl-sso.mjs';
 import { ImapFlow } from 'imapflow';
 import { createIonosMailbox, ionosConfig } from '../../server/ionos.mjs';
@@ -78,7 +84,7 @@ async function readInput(request, limit) {
  catch { throw new TypeError('Invalid request body.'); }
 }
 
-export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead,leadFilesFactory=leadFileLinks,leadFileJobsFactory=leadFileJobs,leadFileWorker=false,campaignsFactory=createCampaignService}={}) {
+export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIonosMailbox,preferencesFactory=mailboxPreferences,uploadsFactory=stagedAttachments,lookupContacts=searchContacts,directoryFactory=teamDirectory,adminFactory=adminConsole,fetcher=fetch,smtpFactory=nodemailer.createTransport,labelsFactory=aiLabelStore,notesFactory=noteStore,deliveriesFactory=deliveryStore,archiveFactory=archiveStore,archiveSync=syncArchive,searchHealthFactory=createSearchHealth,bookLead=bookManualLead,leadFilesFactory=leadFileLinks,leadFileJobsFactory=leadFileJobs,leadFileWorker=false,campaignsFactory=createCampaignService,followUpStoreFactory=createFollowUpStore,followUpValidator=validateFollowUpSelection,followUpCheck=checkFollowUpStage}={}) {
  const enabled = env.A2Z_MODE==='live';
  const allowed = new Set((env.IONOS_ALLOWED_MAILBOXES||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean));
  const admins = seniorAdmins(env);
@@ -337,7 +343,7 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     mailStage='inbox-summary';
     const data=await mailboxFactory(configFor(login)).inboxSummary();
     const temperatureFolders=Boolean(temperature&&(!session.highLevel||session.highLevel.activeLocation===temperature.locationId));
-    return reply({...data,askAi:aiEnabled(ai),temperatureFolders,profile});
+    return reply({...data,askAi:aiEnabled(ai),proposalFollowUps:env.PROPOSAL_FOLLOW_UPS_ENABLED==='true',temperatureFolders,profile});
    }
    if (action==='mail-folders' && request.method==='GET') {
     mailStage='folder-list';
@@ -596,6 +602,20 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     return chunk?.length===expected ? reply({data:chunk.toString('base64')}) :
      reply({error:'This attachment is incomplete or no longer available.'},404);
    }
+   if (action==='proposal-follow-up-templates') {
+    const isAdmin=access.admin||access.role==='admin';
+    if (request.method==='POST'&&!isAdmin) return reply({error:'Only an administrator can change follow-up templates.'},403);
+    const input=request.method==='POST'?await readInput(request,48000):undefined;
+    const result=await proposalFollowUpTemplatesRequest({method:request.method,input,isAdmin});
+    return reply(result.body,result.status);
+   }
+   if (action==='proposal-follow-up-schedules') {
+    const input=request.method==='POST'?await readInput(request,REQUEST_LIMIT):{messageId:url.searchParams.get('messageId')};
+    const result=await proposalFollowUpSchedulesRequest({method:request.method,input,mailbox:login.email,actor:actor.email,
+     store:followUpStoreFactory(env),checkStage:(proposal,requestedBy)=>followUpCheck({env,fetcher,proposal,requestedBy}),
+     validateSelection:followUpValidator});
+    return reply(result.body,result.status);
+   }
    if (action==='preferences' && request.method==='GET') return reply(await preferencesFactory(login.email).load());
    if (action==='draft' && request.method==='GET') {
     const draft=await preferencesFactory(login.email).loadDraft(url.searchParams.get('id'));
@@ -618,6 +638,17 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
    mailStage='mailbox-setup';
    const mailbox = mailboxFactory({...configFor(login),keywords:await admin.keywords(),
     ...(action==='mail'?{storedLabels:await aiLabels.load(login.email)}:{})});
+   if (action==='proposal-follow-up-review') {
+    if (!['GET','POST'].includes(request.method)) return reply({error:'Method not allowed.'},405);
+    const input=request.method==='POST'?await readInput(request,8192):undefined;
+    const {status,...result}=await handleProposalFollowUpReview({email:login.email,actor:actor.email,mailbox,env,input,fetcher,
+     preferences:preferencesFactory(login.email),alreadyScheduled:async messageId=>{
+      if (!env.MAIL_INDEX_DATABASE_URL) return false;
+      try {return Boolean(await followUpStoreFactory(env).getByMessage({mailbox:login.email,messageId}));}
+      catch (error) {if (error?.code==='42P01') return false;throw error;}
+     }});
+    return reply(result,status);
+   }
    if (action==='bid-inspect' && request.method==='POST') {
     const input=await readInput(request,2048);
     const {status,...result}=await inspectBidEmail({email:login.email,id:input?.id,mailbox,env});
@@ -799,14 +830,120 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     const uploaded=staged.length ? await uploadsFactory(login.email).resolve(input.id?.slice(4),staged) : [];
     const large=largeFileRefs(input?.largeFiles);
     const links=large.length ? await largeFileLinks(env,login.email).links(input.id?.slice(4),large) : [];
-    let deskOpportunityId='';
-    if (input.savedDraft===true) {
-     try {deskOpportunityId=await preferencesFactory(login.email).deskOpportunity(input.id.slice(4));}
-     catch {console.warn('[Desk] Could not check whether this draft is a Desk proposal.');}
+    let deskOpportunityId='',draft=null,followUps=null,followUpStore=null,reservation=null,guard=null,guarded=false;
+    const draftId=typeof input.id==='string'?input.id.slice(4):'';
+    const validDraftId=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(draftId);
+    let marker=null,markerUnavailable=false,preferences=null;
+    if (validDraftId) {
+     try {preferences=preferencesFactory(login.email);marker=await preferences.proposalSendMarker(draftId);}
+     catch {markerUnavailable=true;}
+     if (input.savedDraft===true||env.PROPOSAL_FOLLOW_UPS_ENABLED==='true'||env.MAIL_INDEX_DATABASE_URL||marker) {
+      try {
+       draft=await preferences.loadDraft(draftId);
+       deskOpportunityId=draft?.proposal?.opportunityId||(input.savedDraft===true?await preferences.deskOpportunity(draftId):'');
+      } catch {
+       if (marker||input.followUps?.enabled) return reply({error:'Could not verify the saved proposal. Try again.'},503);
+       markerUnavailable=true;
+      }
+     }
     }
-    const result=await mailbox.send(input,uploaded,links);
+    if (validDraftId&&(marker||draft?.proposal||markerUnavailable)&&(env.MAIL_INDEX_DATABASE_URL||env.PROPOSAL_FOLLOW_UPS_ENABLED==='true')) {
+     try {
+      followUpStore=followUpStoreFactory(env);
+      guard=originalSendGuard(followUpStore.db);
+      const prior=await guard.find(login.email,draftId);
+      if (prior) {
+       if (prior.state==='sending') {
+        try {if (await mailbox.sentCopyExists(prior.message_id)) await guard.sent(login.email,draftId);} catch {}
+       }
+       return reply({error:'This proposal was already sent or its send is awaiting confirmation. Check Sent before creating another draft.'},409);
+      }
+     } catch (error) {
+      if (error.code==='42P01'&&env.PROPOSAL_FOLLOW_UPS_ENABLED!=='true'&&!marker) guard=null;
+      else if (marker||draft?.proposal||input.followUps?.enabled) return reply({error:'Could not verify the proposal send history. No email was sent.'},503);
+      else guard=null;
+     }
+    }
+    if (marker&&!draft?.proposal) return reply({error:'This proposal was already sent or requires reconciliation. Check Sent before creating another draft.'},409);
+    if (marker&&!guard) return reply({error:'Could not verify the proposal send history. No email was sent.'},503);
+    const selection=input.followUps??draft?.followUps;
+    if (selection?.enabled===true) {
+     if (env.PROPOSAL_FOLLOW_UPS_ENABLED!=='true') return reply({error:'Proposal follow-ups are currently disabled.'},503);
+     if (!draft?.proposal) throw new TypeError('Follow-ups require a verified Desk proposal draft.');
+     if ((Array.isArray(input.references)&&input.references.length)||input.forwardedMessage||
+         (Array.isArray(input.forwardedAttachments)&&input.forwardedAttachments.length)||
+         draft.parent||draft.thread||draft.forwardedMessage||draft.forwardedAttachments?.length||/^(?:re|fw|fwd)\s*:/i.test(input.subject||'')) {
+      throw new TypeError('Follow-ups require an original proposal email.');
+     }
+     const recipient=typeof input.to==='string'?input.to.trim().toLowerCase():'';
+     if (recipient!==draft.proposal.gcEmail||input.cc?.trim()||input.bcc?.trim()) {
+      throw new TypeError('Follow-ups require the original Desk GC as the only recipient.');
+     }
+     followUps=await followUpValidator(selection);
+     const check=await followUpCheck({env,fetcher,proposal:draft.proposal});
+     if (!check.authorized||!(check.status==='eligible'||check.reason==='awaiting_proposal_sent')) {
+      return reply({error:'The Desk could not verify this GC and opportunity for follow-ups. Refresh the proposal and try again.'},409);
+     }
+     if (actor.email.toLowerCase()!==draft.proposal.requestedBy) {
+      const senderCheck=await followUpCheck({env,fetcher,proposal:draft.proposal,requestedBy:actor.email});
+      if (!senderCheck.authorized) return reply({error:'Estimating Desk access is required for follow-ups.'},403);
+     }
+     reservation={mailbox:login.email,draftId,proposal:draft.proposal,subject:input.subject,
+      messageId:mailbox.messageIdFor(input.id),steps:followUps.steps,stageWasConfirmed:check.status==='eligible'};
+    }
+    if (draft?.proposal&&guard) {
+     try {
+      const messageId=mailbox.messageIdFor(input.id);
+      await preferences.markProposalSend(draftId,messageId);
+      guarded=await guard.acquire(login.email,draftId,messageId);
+     }
+     catch {return reply({error:'Could not protect this proposal send. No email was sent.'},503);}
+     if (!guarded) return reply({error:'This proposal is already being sent. Check Sent before retrying.'},409);
+    }
+    if (reservation) {
+     try {
+      const reserved=await followUpStore.reserve(reservation);
+      reservation.id=reserved.id;
+     } catch (error) {
+      if (guarded) await guard.release(login.email,draftId).catch(()=>{});
+      return reply({error:error.status===409?error.message:'Could not reserve proposal follow-ups. No email was sent.'},error.status===409?409:503);
+     }
+    }
+    let result;
+    try {result=await mailbox.send(input,uploaded,links);}
+    catch (error) {
+     if ((error instanceof TypeError&&error.message==='Enter valid recipients, a subject, and a message.')||smtpOutcome(error).kind!=='uncertain') {
+      if (reservation) await followUpStore.release({mailbox:login.email,draftId}).catch(()=>{});
+      if (guarded) await guard.release(login.email,draftId).catch(()=>{});
+     }
+     throw error;
+    }
+    if (guarded) {
+     if ((result.accepted||[]).length) await guard.sent(login.email,draftId).catch(()=>{});
+     else if ((result.rejected||[]).length) {
+      await guard.release(login.email,draftId).catch(()=>{});
+     }
+    }
+    let followUpResult;
+    if (reservation) {
+     const accepted=(result.accepted||[]).some(value=>String(value).toLowerCase()===draft.proposal.gcEmail);
+     const rejected=(result.rejected||[]).some(value=>String(value).toLowerCase()===draft.proposal.gcEmail);
+     if (accepted&&result.messageId===reservation.messageId) {
+      try {
+       const enrolled=await followUpStore.enroll({...reservation,sentAt:result.sentAt||new Date().toISOString()});
+       followUpResult={status:'enrolled',id:enrolled?.id||reservation.id};
+      } catch {followUpResult={status:'failed',error:'The email was sent. Follow-up enrollment needs reconciliation.'};}
+     } else {
+      if (rejected&&!accepted) {
+       await followUpStore.release({mailbox:login.email,draftId}).catch(()=>{});
+       if (!result.accepted?.length) return reply({error:'SMTP rejected the original GC. The draft is still available.'},422);
+      }
+      followUpResult={status:'failed',error:'Follow-up enrollment was not confirmed. Check the proposal before retrying.'};
+     }
+    }
     // Never rejects: the email is already out, so a Desk problem is only reported.
-    const deskMove=deskOpportunityId?markProposalSent({email:actor.email,opportunityId:deskOpportunityId,env,fetcher})
+    const intendedAccepted=!draft?.proposal||(result.accepted||[]).some(value=>String(value).toLowerCase()===draft.proposal.gcEmail);
+    const deskMove=deskOpportunityId&&intendedAccepted?markProposalSent({email:actor.email,opportunityId:deskOpportunityId,env,fetcher})
      .catch(()=>({status:'failed',error:'The Estimating Desk did not confirm the move.'})):null;
     await admin.record(login.email,'send');
     let draftCleanupFailed=false;
@@ -818,7 +955,11 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
      try { await uploadsFactory(login.email).clean(input.id.slice(4)); } catch { /* SMTP has already accepted the message. */ }
     }
     const desk=await deskMove;
-    return reply({...result,draftCleanupFailed,...(desk?{desk}:{})});
+    if (followUpResult?.status==='enrolled'&&(reservation.stageWasConfirmed||desk?.status==='moved')) {
+     try {await followUpStore.confirmStage({mailbox:login.email,draftId,at:result.sentAt});}
+     catch {console.warn('[Follow-ups] Could not record the verified Proposal Sent stage.');}
+    }
+    return reply({...result,draftCleanupFailed,...(desk?{desk}:{}),...(followUpResult?{followUps:followUpResult}:{})});
    }
    if (action==='update' && request.method==='POST') {
     const input=await readInput(request,4096);
@@ -840,6 +981,9 @@ export function createHostedHandler(env, {Imap=ImapFlow, mailboxFactory=createIo
     await admin.record(session?.email||session?.highLevel?.email||'','error');
    }
    if (action?.startsWith('admin-')) return reply({error:error instanceof TypeError?error.message:'The admin console request failed. Try again.'},error instanceof TypeError?400:502);
+   if (action?.startsWith('proposal-follow-up-')) return reply({
+    error:error instanceof TypeError?error.message:'Proposal follow-ups are unavailable. Try again.',
+   },error instanceof TypeError?400:503);
    if (['bid-qualified','bid-qualified-csv','bid-book','lead-create','lead-duplicates','bid-scan','bid-inspect'].includes(action)) return reply({
     error:'The Estimating Desk request could not complete. Check the server setup and try again.',
    },502);

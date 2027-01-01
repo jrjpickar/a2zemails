@@ -2,6 +2,7 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {RotateCcw,X} from 'lucide-react';
 import {TeamAccess} from './team-access';
 import {CampaignAdmin} from './campaign-admin';
+import {ProposalTemplateAdmin} from './proposal-follow-ups';
 import {categories} from './model.mjs';
 
 type Request=(path:string,body?:object)=>Promise<any>;
@@ -11,7 +12,7 @@ type Activity={days:number;events:{at:string;action:string;email:string}[];users
  daily:({date:string}&Counts)[];team:{email:string;name:string;status:string;admin:boolean}[]};
 type Incident={mailbox:string;reason:string;at:string};
 type Health={checkedAt:string;checks:{name:string;status:'ok'|'warn'|'fail';detail:string;ms:number;count?:number|null;incidents?:Incident[]}[]};
-type Tab='team'|'campaigns'|'keywords'|'notes'|'activity'|'health';
+type Tab='team'|'campaigns'|'templates'|'keywords'|'notes'|'activity'|'health';
 type NoteSettings={enabled:boolean;direction:'received'|'sent'|'both';skipCategories:string[];testContact:string;disabledReason?:string;updatedBy?:string;updatedAt?:string};
 type NoteRun={finishedAt:string;trigger:string;results:{email:string;status:string;posted?:number;matched?:number;lookups?:number;failed?:number;detail?:string}[]};
 
@@ -201,7 +202,7 @@ export function AdminConsole({request,self,onClose,onChanged}:{request:Request;s
  const [tab,setTab]=useState<Tab>('team');
  const [incidentCount,setIncidentCount]=useState<number|null>(null);
  useEffect(()=>{request('admin-incidents').then(data=>setIncidentCount(data.count??null)).catch(()=>setIncidentCount(null));},[]);
- const tabs:[Tab,string][]=[['team','Team'],['campaigns','Email Campaigns'],['keywords','Sorting keywords'],['notes','HighLevel notes'],['activity','Activity and stats'],['health','Health checks']];
+ const tabs:[Tab,string][]=[['team','Team'],['campaigns','Email Campaigns'],['templates','Proposal templates'],['keywords','Sorting keywords'],['notes','HighLevel notes'],['activity','Activity and stats'],['health','Health checks']];
  return <div className="modal-back centered" onClick={onClose}>
   <section className="signature-settings admin-console" role="dialog" aria-modal="true" aria-label="Admin console" onClick={event=>event.stopPropagation()}
    onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();onClose();}}}>
@@ -211,6 +212,7 @@ export function AdminConsole({request,self,onClose,onChanged}:{request:Request;s
     {value==='health'&&!!incidentCount&&<span className="count-badge" aria-label={incidentCount+' active search incidents'}>{incidentCount}</span>}</button>)}</div>
    {tab==='team'&&<TeamAccess embedded request={request} self={self} onClose={onClose} onChanged={onChanged}/>}
    {tab==='campaigns'&&<CampaignAdmin request={request}/>}
+   {tab==='templates'&&<ProposalTemplateAdmin request={request}/>}
    {tab==='keywords'&&<Keywords request={request}/>}
    {tab==='notes'&&<NotesView request={request}/>}
    {tab==='activity'&&<ActivityView request={request}/>}

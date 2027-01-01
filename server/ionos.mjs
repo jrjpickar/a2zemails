@@ -1113,8 +1113,99 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
   },
   // Campaign copies go to Sent like any other mail, so replies thread in the normal inbox.
   saveCopy(message) {return saveSent(message);},
+  messageIdFor(id) {
+   if (!/^out-[0-9a-f-]{36}$/i.test(id||'')) throw new TypeError('Invalid outgoing message ID.');
+   return '<'+id+'@'+config.email.split('@')[1]+'>';
+  },
+  // Search every selectable mail folder, including Spam and Trash. An incomplete search cannot authorize a send.
+  threadActivity({messageIds,mailbox:owner,gcEmail,since,subject}) {
+   if (!Array.isArray(messageIds)||!messageIds.length||messageIds.length>4||messageIds.some(id=>!messageId.test(id))||
+       !Number.isFinite(new Date(since).getTime())) throw new TypeError('Invalid proposal thread.');
+   return readConnection(async imap=>{
+    const deadline=Date.now()+40000,timer=setTimeout(()=>imap.close(),40000);
+    const normalize=value=>String(value||'').replace(/^(?:(?:re|fw|fwd):\s*)+/i,'').trim().toLowerCase();
+    const ids=messageIds.map(id=>id.toLowerCase()),gc=String(gcEmail).toLowerCase(),self=String(owner||config.email).toLowerCase();
+    let total=0,held=null;
+    try {
+     const folders=(await imap.list()).filter(isMailFolder);
+     if (!folders.some(folder=>folderName(folder)==='Sent')||!folders.some(folder=>folderName(folder)==='Inbox')) throw new Error('The proposal mailbox folders are incomplete.');
+     if (folders.length>40) throw new Error('Too many folders to check the proposal thread.');
+     for (const folder of folders) {
+      if (Date.now()>=deadline) throw new Error('The proposal thread search timed out.');
+      const lock=await imap.getMailboxLock(folder.path,{readOnly:true});
+      try {
+       const alternatives=messageIds.flatMap(id=>[{header:{references:id}},{header:{'in-reply-to':id}},{text:id},
+        ...(id.match(/out-[0-9a-f-]{36}/i)?[{text:id.match(/out-[0-9a-f-]{36}/i)[0]}]:[])]);
+       alternatives.push({from:gc},{to:gc});
+       const found=await imap.search({since:new Date(new Date(since).getTime()-86400000),or:alternatives},{uid:true});
+       if (found===false) throw new Error('The proposal thread could not be searched.');
+       total+=found.length;
+       if (total>600) throw new Error('The proposal thread exceeds the safe search limit.');
+       for (let offset=0;offset<found.length;offset+=50) {
+        const rows=await imap.fetchAll(found.slice(offset,offset+50),{uid:true,envelope:true,internalDate:true,size:true,headers:['references','in-reply-to','auto-submitted','precedence','x-autoreply','x-autorespond','content-type']},{uid:true});
+        if (rows.length!==Math.min(50,found.length-offset)) throw new Error('The proposal thread changed during the search.');
+        for (const row of rows) {
+         const env=row.envelope||{},sender=env.from?.[0]?.address?.toLowerCase()||'';
+         const mid=String(env.messageId||'').toLowerCase(),headers=row.headers?.toString('utf8')||'';
+         if (ids.includes(mid)) continue;
+         const unfolded=headers.replace(/\r?\n[ \t]+/g,' ');
+         const threadIds=[...unfolded.matchAll(/^(?:references|in-reply-to):([^\r\n]*)/gim)]
+          .flatMap(match=>match[1].match(/<[^<>\s]+>/g)||[]).map(id=>id.toLowerCase());
+         const exact=threadIds.some(id=>ids.includes(id));
+         const same=Boolean(normalize(subject)&&normalize(env.subject)===normalize(subject));
+         const toGc=(env.to||[]).some(a=>a.address?.toLowerCase()===gc);
+         const date=row.internalDate?new Date(row.internalDate).getTime():NaN;
+         const earliest=Math.floor(new Date(since).getTime()/1000)*1000-1000;
+         if (Number.isFinite(date)&&date<earliest) continue;
+         if (!Number.isFinite(date)&&(exact||(sender===self&&toGc&&same)||(sender===gc&&same))) {
+          held={status:'hold',reason:'A possible thread message has no reliable date.',signal:'date-review'};continue;
+         }
+         if (sender===self) {
+          if (toGc&&exact) return {status:'stop',manualFollowUp:true,reason:'A manual follow-up was found.',signal:'manual'};
+          if (toGc&&same) held={status:'hold',reason:'A possible manual follow-up needs review.',signal:'subject'};
+          continue;
+         }
+         const bounce=/mailer-daemon|postmaster/i.test(sender)||/report-type\s*=\s*"?delivery-status/i.test(unfolded);
+         const feedback=/report-type\s*=\s*"?feedback-report|content-type\s*:\s*message\/feedback-report/i.test(unfolded);
+         if (!exact&&!bounce&&!feedback&&!(sender===gc&&same)) continue;
+         if (row.size>256*1024) {held={status:'hold',reason:'A possible thread message is too large to inspect.',signal:'unreadable'};continue;}
+         const source=await imap.fetchOne(row.uid,{source:{maxLength:256*1024}},{uid:true});
+         if (!source?.source) throw new Error('A proposal thread message could not be read.');
+         const raw=source.source.toString('utf8');
+         const embedded=messageIds.some(id=>raw.includes(id));
+         const targetToken=messageIds.some(id=>{
+          const token=id.match(/out-[0-9a-f-]{36}/i)?.[0];
+          return token&&new RegExp('(?:^|[^a-z0-9-])'+token+'(?:$|[^a-z0-9-])','i').test(raw);
+         });
+         if (feedback||isComplaint(raw.replace(/\r?\n[ \t]+/g,' '))) {
+          if (embedded&&isComplaint(raw.replace(/\r?\n[ \t]+/g,' '))) return {status:'stop',reason:'An abuse complaint was received.',signal:'complaint'};
+          if (embedded||targetToken||exact||feedback) held={status:'hold',reason:'A possible complaint needs review.',signal:'complaint-review'};
+          continue;
+         }
+         const report=deliveryReport(raw,{from:sender,subject:env.subject||''});
+         if (report&&ids.some(id=>id.includes(report.id))) {
+          if (report.recipients.some(r=>r.action==='failed'&&(!r.address||r.address===gc))) return {status:'stop',reason:'The recipient address bounced.',signal:'bounce'};
+          if (report.recipients.some(r=>r.action==='delayed'&&(!r.address||r.address===gc))) held={status:'hold',reason:'Delivery is delayed.',signal:'delay'};
+          continue;
+         }
+         if (bounce&&(embedded||targetToken||exact)) {held={status:'hold',reason:'A delivery report needs review.',signal:'report-review'};continue;}
+         if (!exact) {held={status:'hold',reason:'A possible reply needs review.',signal:'subject'};continue;}
+         const parsed=await parser(source.source,{skipImageLinks:true});
+         const reply=readReply({text:parsed?.text||'',headers,subject:env.subject||''});
+         if (reply.automatic) {held={status:'hold',replied:true,reason:'An automatic reply needs review.',signal:'automatic'};continue;}
+         return {status:'stop',replied:true,reason:reply.classification==='unsubscribe'?'The recipient asked to stop.':'A reply was found.',signal:reply.classification==='unsubscribe'?'unsubscribe':'reply'};
+        }
+       }
+      } finally {lock.release();}
+     }
+     return held||{status:'clear',replied:false,manualFollowUp:false};
+    } finally {clearTimeout(timer);}
+   },{socketTimeout:10000});
+  },
   // True, false, or an error when IONOS cannot answer. Used before deciding about an unknown send outcome.
-  sentCopyExists(messageHeaderId) {
+  async sentCopyExists(messageHeaderId) {return Boolean(await mailbox.sentCopyInfo(messageHeaderId));},
+  sentCopyInfo(messageHeaderId) {
+   if (!messageId.test(messageHeaderId||'')) throw new TypeError('Invalid message ID.');
    return readConnection(async imap=>{
     const folders=await imap.list();
     const sent=folders.find(folder=>folder.specialUse==='\\Sent')||folders.find(folder=>folderAliases.get(folder.path.toLowerCase())==='Sent');
@@ -1123,7 +1214,16 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
     try {
      const found=await imap.search({header:{'message-id':messageHeaderId}},{uid:true});
      if (found===false) throw new Error('The Sent folder could not be searched.');
-     return found.length>0;
+     if (found.length>100) throw new Error('Too many matching Sent messages.');
+     if (!found.length) return null;
+     const rows=await imap.fetchAll(found,{uid:true,envelope:true,internalDate:true},{uid:true});
+     const matches=rows.filter(row=>String(row.envelope?.messageId||'')===messageHeaderId);
+     if (matches.length>1) throw new Error('The Sent message ID is ambiguous.');
+     const [exact]=matches;
+     if (!exact) return null;
+     const date=new Date(exact.internalDate);
+     if (!Number.isFinite(date.getTime())) throw new Error('The Sent message time is unavailable.');
+     return {sentAt:date.toISOString(),messageId:exact.envelope.messageId};
     } finally {lock.release();}
    });
   },
@@ -1220,8 +1320,9 @@ export function createIonosMailbox(config, {Imap=ImapFlow, parser=simpleParser, 
    };
    // Ask receiving servers for delivery reports. Sent only when IONOS advertises DSN support.
    const result = await smtp.sendMail({...message,dsn:{id,return:'headers',notify:['success','failure','delay'],recipient:config.email}});
+   const sentAt=new Date().toISOString();
    const sentSaved = await saveSent(message);
-   return {messageId:result.messageId,accepted:result.accepted||[],rejected:result.rejected||[],sentSaved};
+   return {messageId:result.messageId,accepted:result.accepted||[],rejected:result.rejected||[],sentSaved,sentAt};
   },
  };
  return mailbox;

@@ -7,10 +7,18 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import {createHostedHandler} from '../../netlify/functions/ionos.mjs';
 import {createMailFeedHandler} from '../../netlify/functions/mail-feed.mjs';
+import {createCampaignSchedule} from '../../netlify/functions/campaign-worker-scheduled.mjs';
+import {createCampaignWorker} from '../../netlify/functions/campaign-worker-background.mjs';
 import {mailboxPreferences} from '../../server/mail-preferences.mjs';
 import {bookManualLead} from '../../server/bid-import.mjs';
 import {leadFileJobs} from '../../server/lead-file-jobs.mjs';
 import {leadFileLinks} from '../../server/lead-file-links.mjs';
+import {createIonosMailbox} from '../../server/ionos.mjs';
+import {createFollowUpStore} from '../../server/follow-ups/store.mjs';
+import {runFollowUpWorker} from '../../server/follow-ups/worker.mjs';
+import {createProposalFollowUpTemplates} from '../../server/proposal-follow-up-templates.mjs';
+import {engine,openDatabase} from '../campaign-fixture.mjs';
+import {applyMigration} from '../migrations.mjs';
 
 const deskDir=process.env.A2Z_DESK_DIR;
 assert.ok(deskDir,'Set A2Z_DESK_DIR to the Estimating Desk folder.');
@@ -45,7 +53,7 @@ function blobStore() {
   async delete(key) {rows.delete(key);},
  };
 }
-async function setup(t,{opportunities=[],inboxEnv={}}={}) {
+async function setup(t,{opportunities=[],inboxEnv={},followUpStore}={}) {
  const settings={...env,...inboxEnv},ghl=new Map(opportunities.map(row=>[row.id,row]));
  const moves=[],makes=[],mails=[],deskCalls=[],unexpected=[],objects=new Map();
  _resetCache();
@@ -64,7 +72,10 @@ async function setup(t,{opportunities=[],inboxEnv={}}={}) {
   if (id&&options.method==='PUT') {const body=JSON.parse(options.body);moves.push([id,body.pipelineStageId]);Object.assign(ghl.get(id),body);return Response.json({opportunity:ghl.get(id)});}
   if (id) return ghl.has(id)?Response.json({opportunity:ghl.get(id)}):Response.json({},{status:404});
   if (url.endsWith('/contacts/')&&options.method==='POST') return Response.json({contact:{id:'fixture-contact'}});
-  if (url.includes('/contacts/')) return Response.json({contacts:[]});
+  if (url.includes('/contacts/')) {
+   const contact=[...ghl.values()].map(row=>row.contact).find(row=>url.endsWith('/'+row.id));
+   return Response.json(contact?{contact}:{contacts:[]});
+  }
   if (url.includes('/users/')) return Response.json({users:[]});
   return Response.json({});
  });
@@ -84,14 +95,27 @@ async function setup(t,{opportunities=[],inboxEnv={}}={}) {
   return {ContentDisposition:objects.get(Key).ContentDisposition,ContentLength:objects.get(Key).Body.length};
  }};
  class Imap {on(){} async connect(){} close(){}}
+ const directory={access:async()=>({allowed:true,role:'user',name:'Sample Rep'}),credential:async()=>followUpStore?'fixture-only':null};
+ const templates=createProposalFollowUpTemplates({store:blobStore()});
+ const copies=[];
+ class MailImap extends Imap {
+  async list() {return [{path:'INBOX',specialUse:'\\Inbox'},{path:'Sent',specialUse:'\\Sent'}];}
+  async append(_path,raw) {copies.push(raw);return true;}
+  async getMailboxLock(path) {this.path=path;this.mailbox={uidValidity:1};return {release(){}};}
+  async search() {return [];}
+ }
+ const makeMailbox=config=>createIonosMailbox(config,{Imap:MailImap,transport:()=>({async sendMail(mail){
+  mails.push(mail);return {messageId:mail.messageId,accepted:mail.to,rejected:[]};
+ }})});
  const jobStore=blobStore();
  const deps={Imap,preferencesFactory:preferences,leadFileJobsFactory:(email,id)=>leadFileJobs(email,id,jobStore),
-  uploadsFactory:()=>({clean:async()=>{}}),directoryFactory:()=>({access:async()=>({allowed:true,role:'user',name:'Sample Rep'}),credential:async()=>null}),
+  uploadsFactory:()=>({clean:async()=>{}}),directoryFactory:()=>directory,
   adminFactory:()=>({record:async()=>{},keywords:async()=>[]}),labelsFactory:()=>({}),notesFactory:()=>({}),deliveriesFactory:()=>({}),
   bookLead:input=>bookManualLead({...input,store:bookings}),
   leadFilesFactory:()=>leadFileLinks(settings,{client,sign:async(_client,command)=>'https://storage.example/'+command.input.Key}),
   mailboxFactory:()=>({send:async mail=>{mails.push(mail);return {messageId:'<x>',accepted:[mail.to],rejected:[],sentSaved:true};},
    streamAttachment:async(_id,part,_limit,consume)=>consume({name:part==='1'?'Specs.zip':'Plans '+part+'.pdf',content:[Buffer.from('file '+part)]})})};
+ if (followUpStore) Object.assign(deps,{mailboxFactory:makeMailbox,followUpStoreFactory:()=>followUpStore,followUpValidator:input=>templates.validate(input)});
  const worker=createHostedHandler(settings,{...deps,leadFileWorker:true});
  const handler=createHostedHandler(settings,{...deps,async fetcher(url,options){
   if (new URL(url).origin!=='https://inbox.example') return toDesk(url,options);
@@ -105,7 +129,8 @@ async function setup(t,{opportunities=[],inboxEnv={}}={}) {
  };
  const {data:{token}}=await call('login',{email:rep,password:'x'});
  assert.ok(token);
- return {ghl,moves,makes,mails,deskCalls,objects,unexpected,handler,post:(action,body)=>call(action,body,token),get:action=>call(action,null,token,'GET')};
+ return {ghl,moves,makes,mails,deskCalls,objects,unexpected,handler,settings,directory,makeMailbox,toDesk,copies,
+  post:(action,body)=>call(action,body,token),get:action=>call(action,null,token,'GET')};
 }
 const opportunity=(id,name,stageName,extra={})=>({id,name,pipelineId:MAIN,pipelineStageId:stage(stageName),status:'open',
  contact:{id:'contact-'+id,name:'Pat Parent',companyName:'Parent GC',phone:'+17145550100'},...extra});
@@ -134,6 +159,51 @@ test('Desk draft -> Inbox send -> the job is at Proposal Sent in GHL, once',asyn
  assert.deepEqual(app.unexpected,[]);
 });
 
+test('Desk Draft Email opt-in schedules just the approved text and sends it from the original thread', {skip:!engine}, async t=>{
+ const pool=await openDatabase();
+ await applyMigration(pool,'009_proposal_follow_ups.sql');
+ await applyMigration(pool,'010_proposal_original_send_guard.sql');
+ const store=createFollowUpStore({},pool);
+ const opp=opportunity('opp1','42 Main St','Generate Proposal',{locationId:LOC,contactId:'contact-opp1',
+  contact:{id:'contact-opp1',locationId:LOC,email:'gc@example.test',firstName:'Pat'}});
+ const app=await setup(t,{opportunities:[opp],inboxEnv:{PROPOSAL_FOLLOW_UPS_ENABLED:'true'},followUpStore:store});
+ const drafted=await draftFromDesk(draftId,opp.id);
+ assert.equal(drafted.statusCode,201,drafted.body);
+ const draft=(await app.get('draft&id='+draftId)).data;
+ assert.equal(draft.proposal.gcEmail,'gc@example.test');
+ assert.notEqual(draft.followUps?.enabled,true);
+ const followUps={enabled:true,steps:[
+  {templateId:'first-follow-up',templateVersion:1,body:'Pat, did our proposal come through?',businessDays:3,time:'09:00'},
+  {templateId:'second-follow-up',templateVersion:1,body:'Is this still in review?',businessDays:7,time:'09:00'},
+ ]};
+ const saved=await app.post('draft',{...draft,followUps});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ assert.deepEqual((await app.get('draft&id='+draftId)).data.followUps,followUps);
+ const original=await send(app,{followUps,attachments:draft.attachments});
+ assert.equal(original.status,200,JSON.stringify(original.data));
+ assert.equal(original.data.followUps.status,'enrolled');
+ const replay=await send(app,{savedDraft:false,followUps:{enabled:false,steps:[]}});
+ assert.equal(replay.status,409,JSON.stringify(replay.data));
+ const [schedule]=await store.list(rep);
+ assert.equal(schedule.steps[0].body,followUps.steps[0].body);
+ assert.equal(app.mails.length,1);
+ const options={store,directory:app.directory,makeMailbox:app.makeMailbox,fetcher:app.toDesk,now:()=>Date.parse(schedule.steps[0].dueAt)};
+ let result;
+ const cronEnv={...app.settings,MAIL_INDEX_DATABASE_URL:'postgresql://local-fixture.invalid',BID_DRY_RUN_TOKEN:'fixture-scheduler-'.repeat(3)};
+ const run=createCampaignWorker(cronEnv,{run:async()=>{},directoryFactory:()=>app.directory,
+  runFollowUps:async env=>{result=await runFollowUpWorker(env,options);}});
+ const tick=createCampaignSchedule(cronEnv,{fetcher:(url,request)=>run(new Request(url,request))});
+ assert.equal((await tick()).status,202);
+ assert.equal(result.sent,1,JSON.stringify(result));
+ assert.equal(app.mails.length,2);
+ assert.equal(app.mails[1].from,rep);
+ assert.deepEqual(app.mails[1].to,['gc@example.test']);
+ assert.equal(app.mails[1].inReplyTo,original.data.messageId);
+ assert.equal(app.mails[1].text,followUps.steps[0].body);
+ assert.equal(app.copies.length,2);
+ assert.equal((await runFollowUpWorker(app.settings,options)).sent,0);
+});
+
 test('a job past Proposal Sent is not pulled back',async t=>{
  const app=await setup(t,{opportunities:[opportunity('opp1','42 Main St','In Negotiation')]});
  assert.equal((await draftFromDesk(draftId,'opp1')).statusCode,201);
@@ -141,13 +211,25 @@ test('a job past Proposal Sent is not pulled back',async t=>{
  assert.deepEqual(app.moves,[]);
 });
 
-test('different bridge secrets: the email still goes out and the receipt says the job did not move',async t=>{
+test('different bridge secrets cannot create a verified Desk proposal draft',async t=>{
  const app=await setup(t,{opportunities:[opportunity('opp1','42 Main St','Generate Proposal')],inboxEnv:{ESTIMATING_DESK_IMPORT_SECRET:'x'.repeat(40)}});
+ const drafted=await draftFromDesk(draftId,'opp1');
+ assert.equal(drafted.statusCode,503);
+ assert.match(drafted.body,/authenticate this proposal draft/);
+ assert.equal((await app.get('draft&id='+draftId)).status,404);
+ assert.deepEqual(app.mails,[]);
+});
+
+test('rotating the bridge secret after draft creation reports a failed stage move after SMTP acceptance',async t=>{
+ const app=await setup(t,{opportunities:[opportunity('opp1','42 Main St','Generate Proposal')]});
  assert.equal((await draftFromDesk(draftId,'opp1')).statusCode,201);
- const sent=await send(app);
- assert.equal(sent.status,200);assert.equal(sent.data.desk.status,'failed');
- assert.equal(app.mails.length,1);assert.deepEqual(app.moves,[]);
- assert.deepEqual(app.deskCalls,[['inbox-proposal-sent',401]]);
+ process.env.ESTIMATING_DESK_IMPORT_SECRET='x'.repeat(40);
+ try {
+  const sent=await send(app);
+  assert.equal(sent.status,200);assert.equal(sent.data.desk.status,'failed');
+  assert.equal(app.mails.length,1);assert.deepEqual(app.moves,[]);
+  assert.deepEqual(app.deskCalls,[['inbox-proposal-sent',401]]);
+ } finally { process.env.ESTIMATING_DESK_IMPORT_SECRET=secret; }
 });
 
 test('Create New Lead: options, ten shared file links and booking reach the Desk',async t=>{

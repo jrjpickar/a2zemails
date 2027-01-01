@@ -436,3 +436,14 @@ select, kbd, .project-tag, .gray, .attachments h3 span, .chips button { backgrou
 .signature-fields .campaign-reply-type, .campaign-reply-type { display: flex; align-items: center; gap: 8px; font-size: 12px; white-space: nowrap; }
 .campaign-reply-select { max-width: 180px; min-height: 28px; font-size: 12px; }
 .lead-prompt { width: 100%; height: 140px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--ink); font-size: 11px; }
+
+.proposal-follow-ups, .proposal-follow-up-step { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.proposal-follow-ups header, .proposal-follow-ups header b, .proposal-follow-up-fields { display: flex; align-items: center; gap: 10px; }
+.proposal-follow-ups header { justify-content: space-between; flex-wrap: wrap; }
+.proposal-follow-ups header label { display: flex; align-items: center; gap: 6px; }
+.proposal-follow-up-fields { flex-wrap: wrap; }
+.proposal-follow-up-fields > label { flex: 1; min-width: 100px; }
+.proposal-follow-up-step label { display: grid; gap: 4px; }
+.proposal-follow-up-step textarea { min-height: 100px; resize: vertical; }
+.proposal-template-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; }
+.proposal-schedule-manager .signature-fields { max-height: 72vh; overflow-y: auto; }
